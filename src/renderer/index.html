@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YummyOLED — Anime Desktop</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <!-- Heavy AI/HLS models in ./models/ are lazy-loaded ONLY when AI toggle is turned ON -->
+  <script src="./gpuEngine.js"></script>
+</head>
+<body>
+  <!-- Custom Frameless Pure Black Titlebar -->
+  <header class="titlebar" id="titlebar">
+    <div class="titlebar-left">
+      <div class="brand" id="brandHomeBtn" title="На главную">
+        <span class="brand-dot"></span>
+        <span class="brand-name">YUMMY<span class="brand-accent">OLED</span></span>
+        <span class="brand-tag">CHROMIUM</span>
+      </div>
+    </div>
+
+    <div class="titlebar-center">
+      <div class="global-search" id="globalSearchWrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+        </svg>
+        <input
+          type="text"
+          id="globalSearchInput"
+          placeholder="Быстрый поиск аниме по названию..."
+          autocomplete="off"
+        />
+        <button class="icon-clear hidden" id="globalSearchClear" title="Очистить">✕</button>
+        <div class="search-dropdown hidden" id="searchDropdown"></div>
+      </div>
+    </div>
+
+    <div class="titlebar-right">
+      <button class="btn-resume-pill hidden" id="quickResumeTopBtn" title="Мгновенно вернуться к последнему просмотру">
+        <span class="pulse-play">▶</span>
+        <span id="quickResumeTopText">Продолжить</span>
+      </button>
+
+      <button class="btn-top-chip active" id="adblockToggleBtn" title="Блокировка рекламы в плеерах и трекеров">
+        <span class="shield-icon">🛡</span>
+        <span id="adblockCountText">0</span>
+      </button>
+
+      <button class="btn-top-chip" id="stackDrawerToggleBtn" title="Открыть / скрыть панель активной стопки аниме">
+        <span>📚 Стопка</span>
+        <span class="chip-counter" id="stackTopCounter">0</span>
+      </button>
+
+      <button class="btn-top-icon" id="desktopShortcutBtn" title="Вывести ярлык приложения на Рабочий стол Windows">
+        🖥
+      </button>
+
+      <button class="btn-top-icon" id="pinWindowBtn" title="Закрепить окно поверх всех окон">
+        📌
+      </button>
+
+      <div class="window-controls">
+        <button class="win-btn" id="winMinBtn" title="Свернуть">─</button>
+        <button class="win-btn" id="winMaxBtn" title="Развернуть">□</button>
+        <button class="win-btn win-close" id="winCloseBtn" title="Закрыть">✕</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="app-shell" id="appShell">
+    <!-- Left Navigation Rail -->
+    <aside class="nav-rail" id="navRail">
+      <nav class="nav-menu">
+        <button class="nav-btn active" data-view="home">
+          <span class="nav-ico">✦</span>
+          <span class="nav-label">Главная</span>
+        </button>
+        <button class="nav-btn" data-view="catalog">
+          <span class="nav-ico">❖</span>
+          <span class="nav-label">Каталог</span>
+        </button>
+        <button class="nav-btn" data-view="stack">
+          <span class="nav-ico">📚</span>
+          <span class="nav-label">Стопка</span>
+          <span class="nav-badge hidden" id="navStackBadge">0</span>
+        </button>
+        <button class="nav-btn" data-view="downloads">
+          <span class="nav-ico">⬇</span>
+          <span class="nav-label">Загрузки</span>
+          <span class="nav-badge hidden" id="navDownloadsBadge">0</span>
+        </button>
+        <button class="nav-btn" data-view="schedule">
+          <span class="nav-ico">🕒</span>
+          <span class="nav-label">Онгоинги</span>
+        </button>
+        <button class="nav-btn" id="navRandomBtn">
+          <span class="nav-ico">🎲</span>
+          <span class="nav-label">Случайное</span>
+        </button>
+      </nav>
+
+      <div class="nav-footer">
+        <button class="nav-btn" id="navUpdateBtn" title="Проверить и установить обновление из GitHub">
+          <span class="nav-ico" id="navUpdateIcon">🔄</span>
+          <span class="nav-label" id="navUpdateLabel">Обновить</span>
+          <span class="nav-badge update-dot hidden" id="navUpdateBadge">!</span>
+        </button>
+        <button class="nav-btn" data-view="settings" title="Настройки сессии и плеера">
+          <span class="nav-ico">⚙</span>
+          <span class="nav-label">Опции</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Center Dynamic Viewport -->
+    <main class="viewport" id="mainViewport">
+      <!-- VIEW: HOME & RECOMMENDATIONS -->
+      <section class="view-page active" id="view-home">
+        <div id="homeHeroContainer"></div>
+
+        <div class="section-block hidden" id="homeStackSection">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">🔥 Ваша активная стопка просмотра</h2>
+              <p class="section-sub">Аниме, которые вы смотрите прямо сейчас — запуск с точной серии и секунды</p>
+            </div>
+            <div class="section-actions">
+              <button class="btn-obsidian" data-goto="stack">Открыть всю стопку →</button>
+            </div>
+          </div>
+          <div class="stack-hero-grid" id="homeStackGrid"></div>
+        </div>
+
+        <div class="section-block" id="homeRecsSection">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">✨ Рекомендации для вас</h2>
+              <p class="section-sub" id="homeRecsSubtitle">Подборка на основе сайта и вашей активной стопки</p>
+            </div>
+            <div class="section-actions">
+              <button class="btn-obsidian" id="refreshRecsBtn">↻ Обновить подборку</button>
+              <button class="btn-obsidian" data-goto="catalog">Весь каталог →</button>
+            </div>
+          </div>
+          <div class="anime-grid" id="homeRecsGrid"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title" id="homeSeasonTitle">🏆 Хиты сезона</h2>
+              <p class="section-sub">Самые популярные релизы текущего сезона на YummyAnime</p>
+            </div>
+            <div class="section-actions">
+              <button class="btn-obsidian" id="homeSeeOngoingBtn">Все онгоинги →</button>
+            </div>
+          </div>
+          <div class="anime-grid" id="homeSeasonGrid"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">⚡ Свежие вышедшие серии</h2>
+              <p class="section-sub">Последние обновления озвучек и плееров</p>
+            </div>
+          </div>
+          <div class="updates-strip" id="homeUpdatesGrid"></div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">🆕 Новое на сайте</h2>
+              <p class="section-sub">Автоматически подгружается при пролистывании вниз</p>
+            </div>
+          </div>
+          <div class="anime-grid" id="homeNewGrid"></div>
+          <div class="infinite-sentinel" id="homeInfiniteSentinel">
+            <div class="oled-scroll-loader hidden" id="homeScrollLoader">
+              <span class="loader-ring"></span>
+              <span>Подгружаем ещё тайтлы...</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: MAIN CATALOG & FULL SITE FILTERS -->
+      <section class="view-page" id="view-catalog">
+        <div class="catalog-top-bar">
+          <div class="preset-pills" id="catalogPresetPills">
+            <button class="btn-pill active" data-preset="all">Весь каталог</button>
+            <button class="btn-pill" data-preset="ongoing">Онгоинги</button>
+            <button class="btn-pill" data-preset="top">ТОП-100</button>
+            <button class="btn-pill" data-preset="released">Завершенные</button>
+            <button class="btn-pill" data-preset="movies">Полнометражные</button>
+            <button class="btn-pill" data-preset="announce">Анонсы</button>
+          </div>
+
+          <div class="catalog-view-tools">
+            <button class="btn-obsidian" id="toggleFilterPanelBtn">🎛 Фильтры <span id="activeFilterCountBadge" class="chip-counter hidden">0</span></button>
+            <div class="view-mode-switch">
+              <button class="btn-icon-toggle active" data-viewmode="grid" title="Вид сеткой">⊞</button>
+              <button class="btn-icon-toggle" data-viewmode="list" title="Вид списком">☰</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="filter-panel" id="catalogFilterPanel">
+          <div class="filter-grid">
+            <div class="filter-field filter-span-2">
+              <label>Поиск в каталоге</label>
+              <input type="text" id="fltQuery" class="oled-input" placeholder="Название аниме (рус / англ / яп)..." />
+            </div>
+
+            <div class="filter-field">
+              <label>Сортировка</label>
+              <div class="inline-row">
+                <select id="fltSort" class="oled-select">
+                  <option value="top">По популярности (ТОП)</option>
+                  <option value="rating">По рейтингу</option>
+                  <option value="views">По просмотрам</option>
+                  <option value="year">По году выхода</option>
+                  <option value="rating_counters">По числу оценок</option>
+                  <option value="title">По алфавиту (А–Я)</option>
+                  <option value="id">По дате добавления</option>
+                  <option value="random">Случайный порядок</option>
+                </select>
+                <button class="btn-obsidian btn-sort-dir" id="fltSortDirBtn" title="Направление сортировки">↓</button>
+              </div>
+            </div>
+
+            <div class="filter-field">
+              <label>Выбрать жанры (включить)</label>
+              <button class="btn-obsidian btn-full-left" id="openIncludeGenresBtn">
+                <span id="includeGenresBtnLabel">+ Выбрать жанры (все)</span>
+              </button>
+            </div>
+
+            <div class="filter-field">
+              <label>Исключить жанры</label>
+              <button class="btn-obsidian btn-full-left btn-danger-subtle" id="openExcludeGenresBtn">
+                <span id="excludeGenresBtnLabel">− Исключить жанры (нет)</span>
+              </button>
+            </div>
+
+            <div class="filter-field">
+              <label>Год выхода (от — до)</label>
+              <div class="inline-row">
+                <input type="number" id="fltYearFrom" class="oled-input" placeholder="1980" min="1960" max="2035" />
+                <span class="dash">—</span>
+                <input type="number" id="fltYearTo" class="oled-input" placeholder="2026" min="1960" max="2035" />
+              </div>
+            </div>
+
+            <div class="filter-field">
+              <label>Количество серий (от — до)</label>
+              <div class="inline-row">
+                <input type="number" id="fltEpFrom" class="oled-input" placeholder="1" min="1" />
+                <span class="dash">—</span>
+                <input type="number" id="fltEpTo" class="oled-input" placeholder="1000" min="1" />
+              </div>
+            </div>
+
+            <div class="filter-field">
+              <label>Рейтинг (от — до)</label>
+              <div class="inline-row">
+                <input type="number" id="fltRatingFrom" class="oled-input" placeholder="0.0" min="0" max="10" step="0.5" />
+                <span class="dash">—</span>
+                <input type="number" id="fltRatingTo" class="oled-input" placeholder="10.0" min="0" max="10" step="0.5" />
+              </div>
+            </div>
+          </div>
+
+          <div class="filter-chips-section">
+            <div class="chip-group">
+              <span class="chip-group-label">Тип аниме:</span>
+              <div class="chip-row" id="fltTypesRow">
+                <button class="flt-chip" data-val="tv">Сериал (ТВ)</button>
+                <button class="flt-chip" data-val="movie">Полнометражный</button>
+                <button class="flt-chip" data-val="ona">ONA</button>
+                <button class="flt-chip" data-val="ova">OVA</button>
+                <button class="flt-chip" data-val="special">Спешл</button>
+                <button class="flt-chip" data-val="shorttv">Малометражный</button>
+                <button class="flt-chip" data-val="shortfilm">Короткометражный</button>
+              </div>
+            </div>
+
+            <div class="chip-group">
+              <span class="chip-group-label">Статус:</span>
+              <div class="chip-row" id="fltStatusRow">
+                <button class="flt-chip" data-val="released">Вышел</button>
+                <button class="flt-chip" data-val="ongoing">Онгоинг</button>
+                <button class="flt-chip" data-val="announcement">Анонс</button>
+              </div>
+            </div>
+
+            <div class="chip-group">
+              <span class="chip-group-label">Сезон:</span>
+              <div class="chip-row" id="fltSeasonRow">
+                <button class="flt-chip" data-val="winter">❄️ Зима</button>
+                <button class="flt-chip" data-val="spring">🌸 Весна</button>
+                <button class="flt-chip" data-val="summer">☀️ Лето</button>
+                <button class="flt-chip" data-val="fall">🍁 Осень</button>
+              </div>
+            </div>
+
+            <div class="chip-group">
+              <span class="chip-group-label">Возраст:</span>
+              <div class="chip-row" id="fltAgeRow">
+                <button class="flt-chip" data-val="5">G (0+)</button>
+                <button class="flt-chip" data-val="1">PG (6+)</button>
+                <button class="flt-chip" data-val="2">PG-13 (13+)</button>
+                <button class="flt-chip" data-val="3">R-17+ (17+)</button>
+                <button class="flt-chip" data-val="4">R+ (18+)</button>
+              </div>
+            </div>
+
+            <div class="chip-group">
+              <span class="chip-group-label">Перевод:</span>
+              <div class="chip-row" id="fltTranslatesRow">
+                <button class="flt-chip" data-val="full">Дубляж</button>
+                <button class="flt-chip" data-val="multivoice">Многоголосый</button>
+                <button class="flt-chip" data-val="twovoice">Двухголосый</button>
+                <button class="flt-chip" data-val="onevoice">Одноголосый</button>
+                <button class="flt-chip" data-val="subtitles">Субтитры</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="selected-genres-summary hidden" id="selectedGenresSummary"></div>
+
+          <div class="filter-actions">
+            <button class="btn-primary" id="applyFiltersBtn">Применить фильтры</button>
+            <button class="btn-obsidian" id="resetFiltersBtn">Сбросить всё</button>
+          </div>
+        </div>
+
+        <div class="catalog-results-meta" id="catalogMetaText">Загрузка основного каталога...</div>
+        <div class="anime-grid" id="catalogResultsGrid"></div>
+        <div class="infinite-sentinel" id="catalogInfiniteSentinel">
+          <div class="oled-scroll-loader hidden" id="catalogScrollLoader">
+            <span class="loader-ring"></span>
+            <span>Подгрузка следующих аниме...</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: FULL ACTIVE WATCH STACK -->
+      <section class="view-page" id="view-stack">
+        <div class="section-header">
+          <div>
+            <h1 class="page-main-title">📚 Стопка активных аниме</h1>
+            <p class="section-sub">
+              Все тайтлы, которые вы сейчас смотрите. Серия, секунда, выбранный плеер и озвучка сохраняются автоматически на диск.
+            </p>
+          </div>
+          <div class="section-actions">
+            <button class="btn-obsidian" data-goto="catalog">+ Найти аниме в каталоге</button>
+          </div>
+        </div>
+        <div id="fullStackVisualDeck"></div>
+        <div class="stack-full-list" id="fullStackList"></div>
+      </section>
+
+      <!-- VIEW: WHOLE-ANIME DOWNLOAD MANAGER -->
+      <section class="view-page" id="view-downloads">
+        <div class="centered-page-wrap">
+          <div class="section-header">
+            <div>
+              <h1 class="page-main-title">⬇ Загрузки аниме целиком</h1>
+              <p class="section-sub">Пакетное скачивание всех серий выбранного аниме в формате MP4 в указанную вами папку</p>
+            </div>
+            <div class="section-actions">
+              <button class="btn-obsidian" id="clearFinishedDownloadsBtn">Очистить завершенные</button>
+            </div>
+          </div>
+          <div class="downloads-list" id="downloadsListContainer"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: ONGOING SCHEDULE -->
+      <section class="view-page" id="view-schedule">
+        <div class="section-header">
+          <div>
+            <h1 class="page-main-title">🕒 Расписание выхода серий</h1>
+            <p class="section-sub">Актуальный график онгоингов с автоподгрузкой при прокрутке</p>
+          </div>
+        </div>
+        <div id="scheduleContainer"></div>
+        <div class="infinite-sentinel" id="scheduleInfiniteSentinel">
+          <div class="oled-scroll-loader hidden" id="scheduleScrollLoader">
+            <span class="loader-ring"></span>
+            <span>Подгрузка расписания...</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: ANIME DETAILS & MULTI-PLAYER -->
+      <section class="view-page" id="view-anime">
+        <div class="anime-back-bar">
+          <button class="btn-obsidian" id="animeBackBtn">← Назад</button>
+          <div class="anime-top-actions" id="animeTopActions"></div>
+        </div>
+
+        <div id="animeDetailsContainer"></div>
+
+        <!-- PLAYER STUDIO & MULTI-PLAYER WORKBENCH -->
+        <div class="player-workbench" id="playerWorkbench">
+          <div class="player-toolbar">
+            <div class="player-selectors">
+              <div class="selector-box">
+                <label>🎙 Озвучка / Субтитры</label>
+                <select id="dubbingSelect" class="oled-select"></select>
+              </div>
+
+              <div class="selector-box selector-players">
+                <label>🎬 Выбор плеера</label>
+                <div class="player-pills" id="playerPillsContainer"></div>
+              </div>
+            </div>
+
+            <div class="player-utility-btns">
+              <button class="btn-primary" id="marathonFullscreenBtn" title="Включить автопропуск опенинга + автопереход серий сразу в полноэкранном режиме">
+                🍿 Авто-марафон ⛶
+              </button>
+              <button class="btn-obsidian" id="downloadWholeAnimeBtn" title="Скачать все серии этого аниме в выбранную папку">
+                ⬇ Скачать всё аниме
+              </button>
+              <button class="btn-obsidian" id="cinemaModeBtn" title="Режим кинотеатра">⛶ Кинорежим</button>
+            </div>
+          </div>
+
+          <!-- Session & Skip Opening Live Strip -->
+          <div class="session-live-bar" id="sessionLiveBar">
+            <div class="session-live-left">
+              <span class="save-dot" id="sessionSaveDot"></span>
+              <span id="sessionStatusLabel">Готов к воспроизведению</span>
+            </div>
+            <div class="session-live-right">
+              <button class="btn-mini btn-skip-op" id="skipOpeningBtn" title="Пропустить опенинг (точные таймкоды или +1:25)">
+                ⏭ Пропустить опенинг
+              </button>
+              <button class="btn-mini" id="seekSavedBtn" title="Перемотать к сохраненному времени">⏱ К таймкоду</button>
+              <button class="btn-mini" id="prevEpBtn">⏮ Пред.</button>
+              <span class="current-ep-pill" id="currentEpPill">Серия 1</span>
+              <button class="btn-mini" id="nextEpBtn">След. ⏭</button>
+              <button class="btn-mini" id="markEpWatchedBtn">✓ Просмотрено</button>
+            </div>
+          </div>
+
+          <!-- Pure Black Video Stage -->
+          <div class="player-stage" id="playerStage">
+            <div class="player-placeholder" id="playerPlaceholder">
+              Загрузка доступных видеоплееров...
+            </div>
+
+            <!-- Smooth GPU-Accelerated Skip Opening Transition Overlay (Works for BOTH Iframe & AI Direct Player!) -->
+            <div class="skip-anim-overlay" id="skipAnimOverlay" aria-hidden="true">
+              <div class="skip-anim-veil"></div>
+              <div class="skip-anim-badge">
+                <div class="skip-chevrons">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="5 4 15 12 5 20 5 4"></polygon>
+                    <line x1="19" y1="5" x2="19" y2="19"></line>
+                  </svg>
+                </div>
+                <div class="skip-anim-texts">
+                  <span class="skip-anim-title">Пропуск опенинга</span>
+                  <span class="skip-anim-sub" id="skipAnimTargetLabel">Переход к серии</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Classic Embedded Iframe Player (Default, Zero Flicker) -->
+            <iframe
+              id="animePlayerIframe"
+              class="player-iframe hidden"
+              allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+              allowfullscreen
+              referrerpolicy="origin"
+            ></iframe>
+
+            <!-- Built-in Direct HLS/MP4 + WebGPU Stage (Crisp Vector SVG Controls!) -->
+            <div class="native-player-wrap hidden" id="nativePlayerWrap">
+              <video
+                id="nativeVideoEl"
+                class="native-video-el"
+                crossorigin="anonymous"
+                playsinline
+              ></video>
+              <canvas id="gpuRenderCanvas" class="gpu-render-canvas hidden"></canvas>
+
+              <button class="stage-floating-skip hidden" id="stageFloatingSkipBtn">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M5 5v14l11-7L5 5zm12 0v14h2V5h-2z"></path>
+                </svg>
+                <span>Пропустить опенинг</span>
+              </button>
+
+              <div class="native-hud" id="nativeHud">
+                <div class="hud-top-row">
+                  <span class="hud-ep-title" id="hudEpTitle">Серия 1</span>
+                  <div class="hud-top-badges">
+                    <span class="hud-badge hidden" id="hudGpuBadge">GPU</span>
+                    <span class="hud-badge hidden" id="hudMarathonBadge">Авто-марафон</span>
+                  </div>
+                </div>
+
+                <div class="hud-bottom-dock">
+                  <div class="hud-timeline" id="hudTimeline">
+                    <div class="hud-timeline-op hidden" id="hudTimelineOp"></div>
+                    <div class="hud-timeline-fill" id="hudTimelineFill">
+                      <span class="hud-timeline-thumb"></span>
+                    </div>
+                  </div>
+
+                  <div class="hud-controls-row">
+                    <div class="hud-left-btns">
+                      <button class="hud-btn" id="hudPlayBtn" title="Пауза / Воспроизведение (Пробел)">
+                        <svg id="hudPlaySvg" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M8 5.14v14l11-7-11-7z"></path>
+                        </svg>
+                        <svg id="hudPauseSvg" class="hidden" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"></path>
+                        </svg>
+                      </button>
+
+                      <button class="hud-btn" id="hudPrevEpBtn" title="Предыдущая серия">
+                        <svg viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"></path>
+                        </svg>
+                      </button>
+
+                      <button class="hud-btn" id="hudNextEpBtn" title="Следующая серия">
+                        <svg viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"></path>
+                        </svg>
+                      </button>
+
+                      <div class="hud-vol-group">
+                        <button class="hud-btn hud-btn-sm" id="hudMuteBtn" title="Звук Вкл / Выкл">
+                          <svg id="hudVolOnSvg" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"></path>
+                          </svg>
+                          <svg id="hudVolOffSvg" class="hidden" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"></path>
+                          </svg>
+                        </button>
+                        <input type="range" id="hudVolumeRange" class="hud-vol" min="0" max="1" step="0.05" value="1" title="Громкость" />
+                      </div>
+
+                      <span class="hud-time-text" id="hudTimeText">00:00 / 00:00</span>
+                    </div>
+
+                    <div class="hud-right-btns">
+                      <button class="hud-pill-btn" id="hudSkipOpBtn">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"></path>
+                        </svg>
+                        <span id="hudSkipOpText">Опенинг</span>
+                      </button>
+
+                      <select id="hudQualitySelect" class="hud-select" title="Качество потока"></select>
+
+                      <button class="hud-btn" id="hudFullscreenBtn" title="Полный экран (F / Двойной клик)">
+                        <svg id="hudFsEnterSvg" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"></path>
+                        </svg>
+                        <svg id="hudFsExitSvg" class="hidden" viewBox="0 0 24 24" fill="currentColor">
+                          <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"></path>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- UNOBTRUSIVE GPU UPSCALE TOGGLE UNDER THE PLAYER (OFF BY DEFAULT, NO FRAMEGEN) -->
+          <div class="ai-under-player" id="aiUnderPlayerPanel">
+            <div class="ai-under-main-row">
+              <div class="ai-under-info">
+                <span class="ai-under-title">✨ ИИ-апскейл видео (Anime4K на видеокарте)</span>
+                <span class="ai-under-sub" id="aiUnderStatusText">Отключено • Нагрузка на видеокарту 0%</span>
+              </div>
+
+              <div class="ai-under-controls">
+                <!-- Shown ONLY after turning the toggle ON -->
+                <div class="ai-preset-pills hidden" id="aiPresetPillsWrap">
+                  <button class="btn-mini active" id="aiPresetRecommendedBtn" title="Оптимальный нейросетевой апскейл Anime4K без лишних настроек">
+                    ★ Рекомендуемые
+                  </button>
+                  <button class="btn-mini" id="aiPresetCustomBtn" title="Выбрать алгоритм апскейла вручную">
+                    ⚙ Кастомные
+                  </button>
+                  <span class="gpu-live-fps hidden" id="gpuLiveFpsBadge">1440p</span>
+                </div>
+
+                <label class="oled-switch" title="Включить / выключить ИИ-апскейл для текущего просмотра">
+                  <input type="checkbox" id="aiMasterToggle" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Detailed parameters: strictly hidden in OFF and in Recommended mode; shown ONLY when Custom is selected! -->
+            <div class="ai-custom-drawer hidden" id="aiCustomDrawer">
+              <div class="ai-custom-item">
+                <label>Алгоритм апскейла на GPU:</label>
+                <select id="aiCustomUpscaleSelect" class="oled-select oled-select-compact">
+                  <option value="anime4k-mode-a">Anime4K Mode A (HQ восстановление + 2x)</option>
+                  <option value="anime4k-fast">Anime4K Fast (CNNx2M — быстрый 2x)</option>
+                  <option value="anime4k-ultra">Anime4K Ultra (CNNx2UL — макс. четкость)</option>
+                  <option value="hybrid-cas">Line-Art Sharp (легкий шейдер контуров 2x)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Episode Selector Grid -->
+          <div class="episodes-panel">
+            <div class="episodes-header">
+              <h3>Список серий <span id="episodesTotalLabel" class="muted-count"></span></h3>
+              <input
+                type="text"
+                id="episodeSearchInput"
+                class="oled-input oled-input-sm"
+                placeholder="Перейти к серии №..."
+              />
+            </div>
+            <div class="episodes-grid" id="episodesGrid"></div>
+          </div>
+        </div>
+
+        <div class="section-block hidden" id="viewingOrderSection">
+          <div class="section-header">
+            <h2 class="section-title">🔗 Порядок просмотра франшизы</h2>
+          </div>
+          <div class="viewing-order-list" id="viewingOrderList"></div>
+        </div>
+
+        <div class="section-block" id="similarAnimeSection">
+          <div class="section-header">
+            <h2 class="section-title">✨ Похожие аниме и рекомендации</h2>
+          </div>
+          <div class="anime-grid" id="similarAnimeGrid"></div>
+          <div class="infinite-sentinel" id="similarInfiniteSentinel">
+            <div class="oled-scroll-loader hidden" id="similarScrollLoader">
+              <span class="loader-ring"></span>
+              <span>Подгружаем ещё похожие аниме...</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: SYMMETRICAL CENTERED SETTINGS -->
+      <section class="view-page" id="view-settings">
+        <div class="settings-container">
+          <div class="settings-header-centered">
+            <h1 class="page-main-title">⚙ Настройки приложения и марафона</h1>
+            <p class="section-sub">
+              Все настройки, сессии (`user_data/`) и ИИ-модели (`models/`) хранятся строго внутри папки проекта
+            </p>
+          </div>
+
+          <div class="settings-cards">
+            <div class="setting-card">
+              <div>
+                <h3>⏭ Автоматический пропуск опенинга</h3>
+                <p>Аниме само пролистывает заставку по таймкодам базы YummyAnime и AniSkip.</p>
+              </div>
+              <label class="oled-switch">
+                <input type="checkbox" id="setAutoSkipCheck" />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-card">
+              <div>
+                <h3>🍿 Автопереключение серий (с удержанием полного экрана)</h3>
+                <p>По окончании серии автоматически включает следующую серию, не выходя из полноэкранного режима.</p>
+              </div>
+              <label class="oled-switch">
+                <input type="checkbox" id="setAutoNextEpCheck" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-card">
+              <div>
+                <h3>⏩ Автопереход сразу на эндинге</h3>
+                <p>Переключать на следующую серию в момент начала финальных титров (если известны таймкоды эндинга).</p>
+              </div>
+              <label class="oled-switch">
+                <input type="checkbox" id="setAutoSkipEdCheck" />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-card">
+              <div>
+                <h3>🛡 Сетевая блокировка рекламы (AdBlock + Анти-попап)</h3>
+                <p>Блокирует рекламные прероллы VAST, баннеры ставок, трекеры и всплывающие окна.</p>
+              </div>
+              <label class="oled-switch">
+                <input type="checkbox" id="setAdblockCheck" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-card">
+              <div>
+                <h3>📚 Автоматически добавлять аниме в активную стопку</h3>
+                <p>При запуске просмотра тайтл помещается наверх стопки с сохранением серии и секунды.</p>
+              </div>
+              <label class="oled-switch">
+                <input type="checkbox" id="setAutoStackCheck" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-card">
+              <div>
+                <h3>🎬 Предпочитаемый плеер по умолчанию</h3>
+                <p>При наличии выбранного плеера у озвучки он будет выбираться автоматически.</p>
+              </div>
+              <select id="setPreferredPlayer" class="oled-select oled-select-sm">
+                <option value="">Автовыбор лучшего</option>
+                <option value="Плеер Kodik">Плеер Kodik</option>
+                <option value="Плеер Alloha">Плеер Alloha</option>
+                <option value="Плеер CVH">Плеер CVH</option>
+              </select>
+            </div>
+
+            <div class="setting-card">
+              <div>
+                <h3>🖥 Вывести ярлык на Рабочий стол Windows</h3>
+                <p>Создает ярлык быстрого запуска YummyOLED на вашем рабочем столе (по подтверждению).</p>
+              </div>
+              <button class="btn-primary" id="settingsCreateShortcutBtn">Создать ярлык</button>
+            </div>
+
+            <div class="setting-card">
+              <div>
+                <h3>💾 Локальные директории сессии и моделей проекта</h3>
+                <p id="portablePathInfo">Загрузка информации...</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Right Collapsible Active Stack Drawer -->
+    <aside class="stack-drawer hidden" id="stackDrawer">
+      <div class="drawer-header">
+        <div>
+          <h3>📚 Активная стопка</h3>
+          <span class="drawer-sub">Быстрый возврат к просмотру</span>
+        </div>
+        <button class="btn-top-icon" id="closeStackDrawerBtn" title="Скрыть панель">✕</button>
+      </div>
+      <div class="drawer-stack-list" id="drawerStackList"></div>
+    </aside>
+  </div>
+
+  <!-- Whole-Anime Download Modal -->
+  <div class="modal-backdrop hidden" id="downloadAnimeModal">
+    <div class="modal-window modal-md">
+      <div class="modal-header">
+        <h3 id="dlModalTitle">⬇ Скачать всё аниме целиком</h3>
+        <button class="btn-top-icon" id="closeDlModalBtn">✕</button>
+      </div>
+      <div class="dl-modal-body">
+        <div class="filter-field">
+          <label>🎙 Озвучка / Субтитры для скачивания</label>
+          <select id="dlDubbingSelect" class="oled-select"></select>
+        </div>
+
+        <div class="dl-two-cols">
+          <div class="filter-field">
+            <label>🎞 Качество видео</label>
+            <select id="dlQualitySelect" class="oled-select">
+              <option value="best">Максимальное (1080p / 720p)</option>
+              <option value="720">720p HD</option>
+              <option value="480">480p SD (экономия места)</option>
+              <option value="360">360p</option>
+            </select>
+          </div>
+
+          <div class="filter-field">
+            <label>📺 Диапазон серий (с — по)</label>
+            <div class="inline-row">
+              <input type="number" id="dlEpFrom" class="oled-input" min="1" value="1" />
+              <span class="dash">—</span>
+              <input type="number" id="dlEpTo" class="oled-input" min="1" value="12" />
+            </div>
+          </div>
+        </div>
+
+        <div class="filter-field">
+          <label>📂 Папка сохранения (будет создана подпапка с названием аниме)</label>
+          <div class="inline-row">
+            <input type="text" id="dlFolderInput" class="oled-input" placeholder="Нажмите «Выбрать папку...»" readonly />
+            <button class="btn-obsidian" id="dlBrowseFolderBtn" style="flex-shrink:0;height:38px;">📂 Выбрать папку...</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-obsidian" id="cancelDlModalBtn">Отмена</button>
+        <button class="btn-primary" id="startDlBatchBtn">⬇ Начать скачивание всех серий</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Genre Multi-Select Modal -->
+  <div class="modal-backdrop hidden" id="genreModal">
+    <div class="modal-window">
+      <div class="modal-header">
+        <h3 id="genreModalTitle">Выбор жанров</h3>
+        <button class="btn-top-icon" id="closeGenreModalBtn">✕</button>
+      </div>
+      <div class="modal-toolbar">
+        <input type="text" id="genreSearchInput" class="oled-input" placeholder="Фильтр жанров по названию..." />
+        <button class="btn-obsidian" id="clearModalGenresBtn">Очистить</button>
+      </div>
+      <div class="genre-modal-grid" id="genreModalGrid"></div>
+      <div class="modal-footer">
+        <button class="btn-primary" id="saveGenreModalBtn">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auto-Update Modal (GitHub Releases ClearName666/Yummy) -->
+  <div class="modal-backdrop hidden" id="updateModal">
+    <div class="modal-window modal-sm">
+      <div class="modal-header">
+        <h3 id="updateModalTitle">🔄 Обновление YummyOLED</h3>
+        <button class="btn-top-icon" id="closeUpdateModalBtn">✕</button>
+      </div>
+      <div class="dl-modal-body">
+        <div class="update-version-row">
+          <span class="meta-pill" id="updateCurrentVerBadge">Текущая: v1.0.0</span>
+          <span class="dash">→</span>
+          <span class="meta-pill gold" id="updateLatestVerBadge">Проверка...</span>
+        </div>
+        <p class="section-sub" id="updateNotesText" style="white-space:pre-wrap;max-height:180px;overflow-y:auto;">
+          Проверка новых релизов в репозитории GitHub...
+        </p>
+        <div class="hidden" id="updateProgressBox">
+          <div class="stack-progress-track" style="height:7px;">
+            <div class="stack-progress-fill" id="updateProgressFill" style="width:0%"></div>
+          </div>
+          <div class="section-sub" id="updateProgressText" style="margin-top:6px;text-align:center;">
+            Скачивание установщика: 0%
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-obsidian" id="openRepoBtn">GitHub</button>
+        <button class="btn-obsidian" id="recheckUpdateBtn">↻ Проверить</button>
+        <button class="btn-primary hidden" id="applyUpdateNowBtn">⚡ Обновить и перезапустить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="confirmModal">
+    <div class="modal-window modal-sm">
+      <div class="modal-header">
+        <h3 id="confirmModalTitle">Подтверждение</h3>
+        <button class="btn-top-icon" id="closeConfirmModalBtn">✕</button>
+      </div>
+      <p class="modal-body-text" id="confirmModalBody"></p>
+      <div class="modal-footer">
+        <button class="btn-obsidian" id="cancelConfirmBtn">Отмена</button>
+        <button class="btn-primary" id="acceptConfirmBtn">Разрешить</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

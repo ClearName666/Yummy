@@ -1,0 +1,47 @@
+{
+  "name": "yummy-oled-desktop",
+  "productName": "YummyOLED",
+  "version": "1.0.0",
+  "description": "Современный десктопный аниме-клиент под Windows на базе Chromium (OLED Black UI, мульти-плеер, стопка просмотра, AdBlock, скачивание сезонов и GPU-апскейл Anime4K)",
+  "main": "src/main/main.js",
+  "author": "ClearName666",
+  "license": "MIT",
+  "homepage": "https://github.com/ClearName666/Yummy#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ClearName666/Yummy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ClearName666/Yummy/issues"
+  },
+  "keywords": [
+    "anime",
+    "anime-player",
+    "electron",
+    "chromium",
+    "windows",
+    "oled",
+    "webgpu",
+    "anime4k",
+    "adblock",
+    "yummyanime"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/stage-models.js",
+    "start": "electron .",
+    "selftest": "electron . --selftest",
+    "pack": "node scripts/build-exe.js",
+    "build:installer": "node scripts/build-installer.js",
+    "dist": "node scripts/build-exe.js && node scripts/build-installer.js"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "^35.1.5"
+  },
+  "dependencies": {
+    "anime4k-webgpu": "^1.0.0",
+    "ffmpeg-static": "^5.3.0",
+    "hls.js": "^1.7.4",
+    "kodikwrapper": "^3.1.0"
+  }
+}

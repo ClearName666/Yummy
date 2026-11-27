@@ -1,0 +1,32 @@
+{
+  "version": "2.0.0",
+  "storagePolicy": "project-local-only",
+  "models": {
+    "upscale": [
+      {
+        "id": "anime4k-mode-a",
+        "name": "Anime4K Mode A (HQ CNN Restore + 2x Upscale)",
+        "engine": "webgpu-cnn",
+        "path": "models/anime4k/anime4k-bundle.js"
+      },
+      {
+        "id": "anime4k-fast",
+        "name": "Anime4K Fast (CNNx2M 2x)",
+        "engine": "webgpu-cnn",
+        "path": "models/anime4k/anime4k-bundle.js"
+      },
+      {
+        "id": "anime4k-ultra",
+        "name": "Anime4K Ultra (CNNx2UL 2x)",
+        "engine": "webgpu-cnn",
+        "path": "models/anime4k/anime4k-bundle.js"
+      },
+      {
+        "id": "hybrid-cas",
+        "name": "Anime Line-Art Sharp 2x",
+        "engine": "webgpu-wgsl",
+        "path": "models/anime4k/lineart-cas-upscale.wgsl"
+      }
+    ]
+  }
+}

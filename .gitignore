@@ -1,0 +1,17 @@
+# Dependencies & caches
+node_modules/
+.cache/
+
+# Build & installer outputs (published via GitHub Releases)
+dist/
+release/
+YummyAnime.exe
+
+# User session data, Chromium profile & logs
+user_data/
+*.log
+
+# Auto-staged binary/bundled runtime assets (regenerated via `npm install` -> `scripts/stage-models.js`)
+models/bin/
+models/hls/
+models/anime4k/anime4k-bundle.js
