@@ -356,7 +356,11 @@ namespace YummyUninstaller
                         json = sr.ReadToEnd();
                     }
 
-                    Match m = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.exe)\"", RegexOptions.IgnoreCase);
+                    Match m = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*Setup[^\"]*\\.exe)\"", RegexOptions.IgnoreCase);
+                    if (!m.Success)
+                    {
+                        m = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"((?!.*Uninstall)[^\"]+\\.exe)\"", RegexOptions.IgnoreCase);
+                    }
                     if (!m.Success)
                     {
                         throw new Exception("В последнем релизе репозитория еще нет файла Setup .exe.");

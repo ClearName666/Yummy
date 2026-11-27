@@ -72,8 +72,8 @@ class UpdaterService {
       const latestVersion = String(release.tag_name || this.currentVersion).replace(/^v/i, '');
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const setupAsset =
-        assets.find((a) => /\.exe$/i.test(a.name) && /setup|install/i.test(a.name)) ||
-        assets.find((a) => /\.exe$/i.test(a.name)) ||
+        assets.find((a) => /\.exe$/i.test(a.name) && /setup/i.test(a.name) && !/uninstall/i.test(a.name)) ||
+        assets.find((a) => /\.exe$/i.test(a.name) && !/uninstall/i.test(a.name)) ||
         null;
 
       const isNewer = compareSemver(latestVersion, this.currentVersion) > 0;
