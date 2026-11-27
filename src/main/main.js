@@ -7,9 +7,11 @@ const { ApiService } = require('./apiService');
 const { StreamExtractor } = require('./streamExtractor');
 const { DownloadManager } = require('./downloadManager');
 const { UpdaterService } = require('./updaterService');
+const { WatchedMatcherService, parseArbitraryAnimeInput } = require('./watchedMatcher');
 const { setupNetworkProtection, shouldBlockRequest, CHILD_FRAME_BRIDGE_SCRIPT } = require('./adblock');
 
 const IS_SELFTEST = process.argv.includes('--selftest');
+const IS_SCREENSHOT_MODE = process.argv.includes('--capture-screenshots');
 
 /**
  * Resolve project/install root and distinguish standard Windows installation vs portable/dev mode.
@@ -37,10 +39,14 @@ const EXE_DIR = path.dirname(process.execPath);
 const IS_INSTALLED_APP =
   app.isPackaged && fs.existsSync(path.join(EXE_DIR, 'installed-manifest.json'));
 
-// Standard Windows LocalAppData storage when installed via Setup; project-local user_data/ when portable/dev
-const PORTABLE_DATA_ROOT = IS_INSTALLED_APP
-  ? path.join(process.env.LOCALAPPDATA || EXE_DIR, 'YummyOLED')
-  : path.join(PROJECT_BASE_DIR, 'user_data');
+// Standard Windows LocalAppData storage when installed via Setup; project-local user_data/ when portable/dev; isolated cache for selftest/screenshots
+const PORTABLE_DATA_ROOT = IS_SELFTEST
+  ? path.join(PROJECT_BASE_DIR, '.cache', 'selftest_profile')
+  : IS_SCREENSHOT_MODE
+    ? path.join(PROJECT_BASE_DIR, '.cache', 'screenshot_profile')
+    : IS_INSTALLED_APP
+      ? path.join(process.env.LOCALAPPDATA || EXE_DIR, 'YummyOLED')
+      : path.join(PROJECT_BASE_DIR, 'user_data');
 
 const MODELS_ROOT = fs.existsSync(path.join(EXE_DIR, 'models'))
   ? path.join(EXE_DIR, 'models')
@@ -81,6 +87,7 @@ let apiService = null;
 let streamExtractor = null;
 let downloadManager = null;
 let updaterService = null;
+let watchedMatcher = null;
 let bridgeInterval = null;
 let lastCapturedStreamUrl = '';
 
@@ -278,7 +285,8 @@ async function createMainWindow() {
       nodeIntegration: false,
       sandbox: false,
       webSecurity: true,
-      allowRunningInsecureContent: false
+      allowRunningInsecureContent: false,
+      paintWhenInitiallyHidden: true
     }
   });
 
@@ -320,7 +328,7 @@ async function createMainWindow() {
   mainWindow.webContents.on('leave-html-fullscreen', emitWinState);
 
   mainWindow.once('ready-to-show', () => {
-    if (!IS_SELFTEST) {
+    if (!IS_SELFTEST && !IS_SCREENSHOT_MODE) {
       mainWindow.show();
     }
     emitWinState();
@@ -334,6 +342,8 @@ async function createMainWindow() {
 
   if (IS_SELFTEST) {
     await runAutomatedSelfTest();
+  } else if (IS_SCREENSHOT_MODE) {
+    await runCaptureScreenshotsMode();
   }
 }
 
@@ -402,10 +412,43 @@ function registerIpcHandlers() {
   ipcMain.handle('session:removeFromStack', (_e, animeId) => sessionStore.removeFromStack(animeId));
   ipcMain.handle('session:togglePinStack', (_e, animeId) => sessionStore.togglePinStack(animeId));
   ipcMain.handle('session:clearStack', () => sessionStore.clearStack());
-  ipcMain.handle('session:toggleEpisodeWatched', (_e, animeId, ep) =>
-    sessionStore.toggleEpisodeWatched(animeId, ep)
+  ipcMain.handle('session:toggleEpisodeWatched', (_e, animeId, ep, meta) =>
+    sessionStore.toggleEpisodeWatched(animeId, ep, meta)
+  );
+  ipcMain.handle('session:recordEpisodeChecked', (_e, animeId, ep, meta) =>
+    sessionStore.recordEpisodeChecked(animeId, ep, meta)
+  );
+  ipcMain.handle('session:markAllEpisodesWatched', (_e, payload) =>
+    sessionStore.markAllEpisodesWatched(payload)
   );
   ipcMain.handle('session:updateSettings', (_e, patch) => sessionStore.updateSettings(patch));
+
+  // Watched Collection & Background Typo-Tolerant Matcher Handlers
+  ipcMain.handle('watched:toggle', (_e, animePayload) => sessionStore.toggleWatchedAnime(animePayload));
+  ipcMain.handle('watched:remove', (_e, animeId) => sessionStore.removeWatchedAnime(animeId));
+  ipcMain.handle('watched:importBulk', (_e, rawText) => watchedMatcher.enqueueBulkText(rawText));
+  ipcMain.handle('watched:retryUnresolved', (_e, id, newQuery) =>
+    watchedMatcher.retryUnresolvedItem(id, newQuery)
+  );
+  ipcMain.handle('watched:acceptGuess', (_e, id) => {
+    const st = sessionStore.getState();
+    const item = (st.unresolvedWatched || []).find((u) => u.id === id);
+    if (item && item.bestGuess) {
+      sessionStore.removeUnresolvedItem(id, false);
+      return sessionStore.upsertWatchedAnime(
+        {
+          ...item.bestGuess,
+          matchedQuery: item.rawQuery,
+          source: 'import'
+        },
+        true
+      );
+    }
+    return st;
+  });
+  ipcMain.handle('watched:removeUnresolved', (_e, id) => sessionStore.removeUnresolvedItem(id, true));
+  ipcMain.handle('watched:clearUnresolved', () => sessionStore.clearUnresolvedWatched());
+  ipcMain.handle('watched:getStatus', () => watchedMatcher.getStatus());
 
   // Direct synchronous subframe player control
   ipcMain.handle('player:command', async (_e, cmdPayload) => {
@@ -523,6 +566,52 @@ async function runAutomatedSelfTest() {
     });
     results.streamResolved = Boolean(streamEp1 && streamEp1.bestUrl && streamEp1.bestUrl.includes('.m3u8'));
 
+    // Verify Arbitrary Multi-Format Parser + Typo-Tolerant Background Matcher + Auto-Watched Episode Rule
+    const sampleMixedList = [
+      'Вайлет Эвергарден, Тетрать смерти (10/10); Атака тетанов',
+      '1. Магичекая битва 2) Клинок расекающий демонов',
+      '• НесуществующееАнимеХХХ999888'
+    ].join('\n');
+    const parsedCheck = parseArbitraryAnimeInput(sampleMixedList);
+    results.parsedCountOk = parsedCheck.length === 6;
+
+    watchedMatcher.enqueueBulkText(sampleMixedList);
+    const waitStart = Date.now();
+    while (watchedMatcher.getStatus().running && Date.now() - waitStart < 25000) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const stAfterImport = sessionStore.getState();
+    const matchedTitles = (stAfterImport.watchedAnime || []).map((w) => w.title.toLowerCase());
+    const unresolvedQueries = (stAfterImport.unresolvedWatched || [])
+      .filter((u) => u.status === 'not_found')
+      .map((u) => u.rawQuery);
+
+    results.typoMatcherVerify = {
+      matchedCount: stAfterImport.watchedAnime.length,
+      matchedSample: stAfterImport.watchedAnime.map((w) => ({ title: w.title, from: w.matchedQuery })),
+      unresolvedQueries,
+      foundDeathNote: matchedTitles.some((t) => t.includes('тетрадь смерти')),
+      foundViolet: matchedTitles.some((t) => t.includes('вайолет эвергарден')),
+      foundTitan: matchedTitles.some((t) => t.includes('атака титанов')),
+      flaggedUnknown: unresolvedQueries.some((q) => q.includes('НесуществующееАнимеХХХ999888'))
+    };
+
+    // Verify Auto-Watched rule when all episodes of an anime are checked at least once
+    const fakeId = 999001;
+    sessionStore.recordEpisodeChecked(fakeId, '1', {
+      title: 'Тест Авто-Просмотра',
+      availableEpisodes: ['1', '2', '3'],
+      totalEpisodes: 3
+    });
+    const notYetWatched = !sessionStore.getState().watchedAnime.some((w) => w.animeId === fakeId);
+    sessionStore.recordEpisodeChecked(fakeId, '2', { availableEpisodes: ['1', '2', '3'] });
+    sessionStore.recordEpisodeChecked(fakeId, '3', { availableEpisodes: ['1', '2', '3'] });
+    const autoMarkedWatchedAfterAllChecked = sessionStore
+      .getState()
+      .watchedAnime.some((w) => w.animeId === fakeId && w.source === 'auto');
+    sessionStore.removeWatchedAnime(fakeId);
+    results.autoWatchedVerify = { notYetWatched, autoMarkedWatchedAfterAllChecked };
+
     await new Promise((r) => setTimeout(r, 1500));
     const uiCheck = await mainWindow.webContents.executeJavaScript(`
       (async () => {
@@ -621,8 +710,10 @@ async function runAutomatedSelfTest() {
         const updaterUiReady =
           Boolean(document.getElementById('navUpdateBtn')) &&
           Boolean(document.getElementById('updateModal')) &&
+          Boolean(document.getElementById('view-watched')) &&
+          Boolean(document.getElementById('watchedBulkInput')) &&
           typeof window.yummyAPI.checkForUpdates === 'function' &&
-          typeof window.yummyAPI.applyUpdate === 'function';
+          typeof window.yummyAPI.importWatchedBulk === 'function';
         return {
           bodyBg: getComputedStyle(document.body).backgroundColor,
           idleStartup,
@@ -649,6 +740,13 @@ async function runAutomatedSelfTest() {
       results.adblockBlocksAds &&
       results.adblockAllowsMedia &&
       results.streamResolved &&
+      results.parsedCountOk &&
+      results.typoMatcherVerify.foundDeathNote &&
+      results.typoMatcherVerify.foundViolet &&
+      results.typoMatcherVerify.foundTitan &&
+      results.typoMatcherVerify.flaggedUnknown &&
+      results.autoWatchedVerify.notYetWatched &&
+      results.autoWatchedVerify.autoMarkedWatchedAfterAllChecked &&
       gpu.hasAnime4KModels &&
       gpu.hasUpscaleShader &&
       !fs.existsSync(path.join(MODELS_ROOT, 'framegen')) &&
@@ -678,6 +776,227 @@ async function runAutomatedSelfTest() {
   }
 }
 
+async function runCaptureScreenshotsMode() {
+  try {
+    const outDir = path.join(PROJECT_BASE_DIR, 'assets', 'screenshots');
+    fs.mkdirSync(outDir, { recursive: true });
+
+    // Clear isolated screenshot profile for deterministic showcase state
+    sessionStore.clearStack();
+    sessionStore.state.watchedAnime = [];
+    sessionStore.state.unresolvedWatched = [];
+
+    // Seed realistic Active Stack & Watched showcase data via real API details & typo-tolerant matcher
+    const violet = await apiService.getAnimeDetails(1506);
+    const topItems = await apiService.queryCatalog({ sort: 'top', limit: 6, offset: 0 });
+    const stackSeed1 = topItems[0] || violet;
+    const stackSeed2 = topItems[1] || violet;
+
+    sessionStore.updateProgress({
+      animeId: violet.anime_id,
+      animeUrl: violet.anime_url || '',
+      title: violet.title,
+      poster: violet.poster?.card || violet.poster?.big || '',
+      year: violet.year,
+      type: violet.type?.shortname || 'ТВ',
+      rating: Number(violet.rating?.average || 0).toFixed(1),
+      totalEpisodes: violet.episodes?.count || 13,
+      airedEpisodes: violet.episodes?.aired || 13,
+      episode: '5',
+      dubbing: 'Студийная Банда',
+      player: 'Плеер Kodik',
+      currentTime: 764,
+      duration: 1440,
+      pinned: true,
+      forceStack: true
+    });
+
+    if (stackSeed1 && stackSeed1.anime_id !== violet.anime_id) {
+      sessionStore.updateProgress({
+        animeId: stackSeed1.anime_id,
+        animeUrl: stackSeed1.anime_url || '',
+        title: stackSeed1.title,
+        poster: stackSeed1.poster?.card || stackSeed1.poster?.big || '',
+        year: stackSeed1.year,
+        type: stackSeed1.type?.shortname || 'ТВ',
+        rating: Number(stackSeed1.rating?.average || 0).toFixed(1),
+        totalEpisodes: stackSeed1.episodes?.count || 12,
+        airedEpisodes: stackSeed1.episodes?.aired || 12,
+        episode: '3',
+        dubbing: 'AniLibria',
+        player: 'Плеер Kodik',
+        currentTime: 412,
+        duration: 1420,
+        forceStack: true
+      });
+    }
+    if (stackSeed2 && stackSeed2.anime_id !== violet.anime_id) {
+      sessionStore.markAllEpisodesWatched({
+        animeId: stackSeed2.anime_id,
+        animeUrl: stackSeed2.anime_url || '',
+        title: stackSeed2.title,
+        poster: stackSeed2.poster?.card || stackSeed2.poster?.big || '',
+        year: stackSeed2.year,
+        type: stackSeed2.type?.shortname || 'ТВ',
+        rating: Number(stackSeed2.rating?.average || 0).toFixed(1),
+        totalEpisodes: stackSeed2.episodes?.count || 12,
+        episodes: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']
+      });
+    }
+
+    // Run real typo-tolerant import to populate Watched + 1 realistic unresolved item
+    watchedMatcher.enqueueBulkText(
+      'Тетрать смерти (10/10), Атака тетанов, Магичекая битва; Клинок расекающий демонов\nНеизвестныйТайтлДляПримера2099'
+    );
+    const t0 = Date.now();
+    while (watchedMatcher.getStatus().running && Date.now() - t0 < 25000) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+
+    const waitImagesReady = async (delayMs = 1200) => {
+      await new Promise((r) => setTimeout(r, delayMs));
+      await mainWindow.webContents.executeJavaScript(`
+        (async () => {
+          if (document.activeElement && document.activeElement.blur) {
+            document.activeElement.blur();
+          }
+          const imgs = Array.from(document.querySelectorAll('img')).filter((img) => img.src);
+          for (const img of imgs) {
+            img.loading = 'eager';
+          }
+          await Promise.all(
+            imgs.map((img) =>
+              img.complete && img.naturalWidth > 0
+                ? img.decode().catch(() => {})
+                : new Promise((res) => {
+                    img.addEventListener('load', () => img.decode().catch(() => {}).finally(res), { once: true });
+                    img.addEventListener('error', res, { once: true });
+                    setTimeout(res, 4000);
+                  })
+            )
+          );
+        })()
+      `);
+      await new Promise((r) => setTimeout(r, 400));
+    };
+
+    const snap = async (fileName) => {
+      const img = await mainWindow.webContents.capturePage();
+      const target = path.join(outDir, fileName);
+      fs.writeFileSync(target, img.toPNG());
+      console.log('CAPTURED:', target, fs.statSync(target).size, 'bytes');
+    };
+
+    // Reload UI with seeded state
+    await mainWindow.webContents.executeJavaScript(`window.location.reload()`);
+    await waitImagesReady(2400);
+
+    // 1. Home & Recommendations
+    await snap('01-home.png');
+
+    // 2. Catalog & Filters (set compact top scroll so both full filter controls AND full poster row are visible)
+    await mainWindow.webContents.executeJavaScript(`
+      document.querySelector('.nav-btn[data-view="catalog"]').click();
+      document.getElementById('catalogFilterPanel').classList.remove('hidden');
+    `);
+    await waitImagesReady(2400);
+    await mainWindow.webContents.executeJavaScript(`
+      document.getElementById('mainViewport').scrollTop = 95;
+    `);
+    await waitImagesReady(500);
+    await snap('02-catalog.png');
+
+    // 3. Watched Section (with Smart Import Studio, Unresolved Alert, AND full Typo-Corrected Cards!)
+    await mainWindow.webContents.executeJavaScript(`
+      document.querySelector('.nav-btn[data-view="watched"]').click();
+      document.getElementById('watchedImportCard').classList.remove('hidden');
+      document.getElementById('watchedBulkInput').style.minHeight = '64px';
+      document.getElementById('watchedBulkInput').rows = 2;
+      document.getElementById('watchedBulkInput').value = 'Вайлет Эвергарден, Код Гиасс; 1. Фрирен 2. Человек бензопила';
+      document.getElementById('watchedBulkInput').dispatchEvent(new Event('input'));
+    `);
+    await waitImagesReady(2200);
+    await mainWindow.webContents.executeJavaScript(`
+      document.getElementById('mainViewport').scrollTop = 75;
+    `);
+    await waitImagesReady(400);
+    await snap('03-watched.png');
+
+    // 4. Active Watch Stack
+    await mainWindow.webContents.executeJavaScript(`
+      document.querySelector('.nav-btn[data-view="stack"]').click();
+    `);
+    await waitImagesReady(1400);
+    await snap('04-stack.png');
+
+    // 5. Ongoing Schedule
+    await mainWindow.webContents.executeJavaScript(`
+      document.querySelector('.nav-btn[data-view="schedule"]').click();
+    `);
+    await waitImagesReady(2200);
+    await snap('05-schedule.png');
+
+    // 6. Anime Details, Multi-Player HUD, AI Anime4K Upscale Panel & Episodes Grid
+    const epShotUrl =
+      violet.random_screenshots?.[0]?.sizes?.full ||
+      violet.random_screenshots?.[0]?.sizes?.common ||
+      violet.poster?.huge ||
+      violet.poster?.big ||
+      '';
+    await mainWindow.webContents.executeJavaScript(`
+      document.querySelector('#fullStackList .btn-stack-play, #homeStackGrid .btn-stack-play')?.click();
+    `);
+    await waitImagesReady(2800);
+    await mainWindow.webContents.executeJavaScript(`
+      (function() {
+        const shot = ${JSON.stringify(epShotUrl)};
+        document.getElementById('animePlayerIframe')?.classList.add('hidden');
+        document.getElementById('playerPlaceholder')?.classList.add('hidden');
+        const wrap = document.getElementById('nativePlayerWrap');
+        wrap.classList.remove('hidden', 'hud-idle');
+        const vid = document.getElementById('nativeVideoEl');
+        if (shot) {
+          vid.poster = shot;
+          wrap.style.backgroundImage = 'url(' + JSON.stringify(shot) + ')';
+          wrap.style.backgroundSize = 'cover';
+          wrap.style.backgroundPosition = 'center';
+        }
+        document.getElementById('hudEpTitle').textContent = 'Вайолет Эвергарден — Серия 5 (Студийная Банда)';
+        document.getElementById('hudGpuBadge').classList.remove('hidden');
+        document.getElementById('hudGpuBadge').textContent = '⚡ Anime4K HQ 2x (1440p)';
+        document.getElementById('hudTimelineFill').style.width = '53%';
+        document.getElementById('hudTimelineOp').classList.remove('hidden');
+        document.getElementById('hudTimelineOp').style.left = '6%';
+        document.getElementById('hudTimelineOp').style.width = '6.2%';
+        document.getElementById('hudTimeText').textContent = '12:44 / 24:09';
+        document.getElementById('hudQualitySelect').innerHTML = '<option>1080p FHD</option>';
+
+        document.getElementById('aiPresetPillsWrap').classList.remove('hidden');
+        document.getElementById('aiMasterToggle').checked = true;
+        document.getElementById('aiUnderStatusText').textContent = 'Включено (Рекомендуемые: Anime4K HQ 2x) • WebGPU';
+        document.getElementById('gpuLiveFpsBadge').classList.remove('hidden');
+        document.getElementById('gpuLiveFpsBadge').textContent = '⚡ 1440p • Anime4K HQ 2x';
+        document.getElementById('mainViewport').scrollTop = 365;
+      })();
+    `);
+    await waitImagesReady(1000);
+    await snap('06-player.png');
+
+    // 7. Symmetrical Settings & Marathon Options
+    await mainWindow.webContents.executeJavaScript(`
+      document.querySelector('.nav-btn[data-view="settings"]').click();
+    `);
+    await waitImagesReady(900);
+    await snap('07-settings.png');
+
+    console.log('SCREENSHOTS_DONE');
+    app.exit(0);
+  } catch (err) {
+    console.error('SCREENSHOT_ERROR:', err);
+    app.exit(1);
+  }
+}
+
 app.whenReady().then(async () => {
   sessionStore = new SessionStore(PORTABLE_DATA_ROOT);
   apiService = new ApiService();
@@ -702,6 +1021,18 @@ app.whenReady().then(async () => {
       }
     }
   });
+  watchedMatcher = new WatchedMatcherService({
+    apiService,
+    sessionStore,
+    onStatus: (status) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('watched:status', status);
+      }
+    }
+  });
+  if (!IS_SELFTEST && !IS_SCREENSHOT_MODE) {
+    watchedMatcher.resumePendingOnStartup();
+  }
 
   setupNetworkProtection(session.defaultSession, sessionStore, {
     onAdBlocked: (total, url) => {

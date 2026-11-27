@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Modern Windows Installer for YummyOLED Anime Desktop")]
 [assembly: AssemblyCompany("ClearName666")]
 [assembly: AssemblyProduct("YummyOLED")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace YummyInstaller
 {
@@ -556,7 +556,7 @@ namespace YummyInstaller
 
     static class Program
     {
-        public const string APP_VERSION = "1.0.0";
+        public const string APP_VERSION = "1.1.0";
         private const string MAGIC_FOOTER = "YUMMYSETUP01";
         private const string UNINSTALL_REG_KEY = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\YummyOLED";
 

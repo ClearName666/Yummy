@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Modern Uninstaller and Reinstaller for YummyOLED Anime Desktop")]
 [assembly: AssemblyCompany("ClearName666")]
 [assembly: AssemblyProduct("YummyOLED")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace YummyUninstaller
 {

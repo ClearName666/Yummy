@@ -18,7 +18,10 @@
     aiPresetMode: 'recommended',
     session: {
       activeStack: [],
+      watchedAnime: [],
+      unresolvedWatched: [],
       watchedEpisodes: {},
+      checkedEpisodes: {},
       animePreferences: {},
       lastSession: null,
       settings: {
@@ -87,6 +90,20 @@
     searchOffset: 0,
     searchLoading: false,
     searchHasMore: false,
+
+    // Watched Collection & Smart Matcher State
+    watchedFilterSource: 'all',
+    watchedSearchQuery: '',
+    watchedFilteredList: [],
+    watchedRenderedCount: 0,
+    watchedMatcherStatus: {
+      running: false,
+      processed: 0,
+      total: 0,
+      matchedCount: 0,
+      notFoundCount: 0,
+      currentQuery: ''
+    },
 
     // Player & Episode State
     currentAnime: null,
@@ -166,6 +183,28 @@
 
   function isInStack(animeId) {
     return state.session.activeStack.some((x) => Number(x.animeId) === Number(animeId));
+  }
+
+  function isWatched(animeId) {
+    return (state.session.watchedAnime || []).some((x) => Number(x.animeId) === Number(animeId));
+  }
+
+  function buildCurrentAnimeMeta(explicitCheck = false) {
+    if (!state.currentAnime) return { explicitCheck };
+    return {
+      animeId: state.currentAnime.anime_id,
+      animeUrl: state.currentAnime.anime_url || '',
+      title: state.currentAnime.title,
+      poster: getPoster(state.currentAnime),
+      year: state.currentAnime.year || null,
+      type: state.currentAnime.type?.shortname || state.currentAnime.type?.name || '',
+      rating: getRating(state.currentAnime) || null,
+      status: state.currentAnime.anime_status?.alias || '',
+      totalEpisodes: state.currentAnime.episodes?.count || 0,
+      airedEpisodes: state.currentAnime.episodes?.aired || 0,
+      availableEpisodes: (state.currentEpVideos || []).map((v) => String(v.number)),
+      explicitCheck
+    };
   }
 
   function getPoster(anime) {
@@ -263,6 +302,8 @@
       loadScheduleView();
     } else if (viewName === 'stack') {
       renderStackViews();
+    } else if (viewName === 'watched') {
+      renderWatchedView(true);
     } else if (viewName === 'downloads') {
       renderDownloadsView();
     } else if (viewName === 'settings') {
@@ -344,6 +385,7 @@
     const year = anime.year || '';
     const statusTitle = anime.anime_status?.title || '';
     const inStack = isInStack(id);
+    const watchedDone = isWatched(id);
 
     const card = document.createElement('div');
     card.className = animateEnter ? 'anime-card card-enter' : 'anime-card';
@@ -352,6 +394,7 @@
         ${poster ? `<img src="${escapeHtml(poster)}" loading="lazy" decoding="async" alt="${escapeHtml(anime.title)}" />` : ''}
         ${rating ? `<div class="card-rating-badge">★ ${rating}</div>` : ''}
         ${typeName ? `<div class="card-type-pill">${escapeHtml(typeName)}</div>` : ''}
+        ${watchedDone ? `<div class="card-watched-pill">✓ Просмотрено</div>` : ''}
         <button class="card-stack-quick ${inStack ? 'in-stack' : ''}" title="${inStack ? 'В активной стопке (убрать)' : 'В стопку активных'}">
           ${inStack ? '✓' : '+'}
         </button>
@@ -499,6 +542,13 @@
     const navBadge = $('navStackBadge');
     navBadge.textContent = String(count);
     navBadge.classList.toggle('hidden', count === 0);
+
+    const watchedCount = (state.session.watchedAnime || []).length;
+    const wBadge = $('navWatchedBadge');
+    if (wBadge) {
+      wBadge.textContent = String(watchedCount);
+      wBadge.classList.toggle('hidden', watchedCount === 0);
+    }
 
     const last = state.session.lastSession || stack[0] || null;
     const resumeBtn = $('quickResumeTopBtn');
@@ -1075,14 +1125,25 @@
     const poster = anime.poster?.best || getPoster(anime);
     const rating = getRating(anime);
     const inStack = isInStack(anime.anime_id);
+    const watchedDone = isWatched(anime.anime_id);
 
     $('animeTopActions').innerHTML = `
+      <button class="${watchedDone ? 'btn-emerald' : 'btn-obsidian'}" id="detailWatchedBtn">
+        ${watchedDone ? '✓ Просмотрено' : '✓ В просмотренные'}
+      </button>
       <button class="btn-obsidian" id="topDownloadAnimeBtn">⬇ Скачать всё аниме</button>
       <button class="${inStack ? 'btn-primary' : 'btn-obsidian'}" id="detailStackBtn">
         ${inStack ? '✓ В активной стопке' : '+ Добавить в стопку смотрю'}
       </button>
     `;
 
+    $('detailWatchedBtn').onclick = async () => {
+      const wasW = isWatched(anime.anime_id);
+      state.session = await api.toggleWatchedAnime(buildCurrentAnimeMeta(true));
+      refreshSessionHeaderOnly();
+      renderAnimeDetailHeader(anime);
+      showToast(wasW ? 'Убрано из раздела «Просмотренные»' : `✓ Добавлено в «Просмотренные»: ${anime.title}`);
+    };
     $('topDownloadAnimeBtn').onclick = () => openDownloadModal();
     $('detailStackBtn').onclick = async () => {
       if (isInStack(anime.anime_id)) {
@@ -1313,9 +1374,10 @@
     const animeKey = String(state.currentAnime.anime_id);
     const savedPref = state.session.animePreferences[animeKey] || { times: {}, durations: {} };
     const watchedSet = new Set(state.session.watchedEpisodes[animeKey] || []);
+    const checkedSet = new Set(state.session.checkedEpisodes?.[animeKey] || []);
 
     $('episodesTotalLabel').textContent = `(${epVideos.length})`;
-    renderEpisodeButtons(epVideos, watchedSet, savedPref);
+    renderEpisodeButtons(epVideos, watchedSet, savedPref, checkedSet);
 
     const activeVideo =
       epVideos.find((v) => String(v.number) === String(state.selectedEpisode)) || epVideos[0];
@@ -1338,7 +1400,7 @@
     loadVideoIntoStage(activeVideo, targetResume);
   }
 
-  function renderEpisodeButtons(epVideos, watchedSet, savedPref) {
+  function renderEpisodeButtons(epVideos, watchedSet, savedPref, checkedSet = new Set()) {
     const grid = $('episodesGrid');
     const filterVal = $('episodeSearchInput').value.trim();
     grid.innerHTML = '';
@@ -1358,19 +1420,20 @@
       for (const v of chunk) {
         const epNum = String(v.number);
         const isCurrent = epNum === String(state.selectedEpisode);
-        const isWatched = watchedSet.has(epNum);
+        const isWatchedEp = watchedSet.has(epNum);
+        const isCheckedEp = checkedSet.has(epNum);
         const savedT = Number(savedPref.times?.[epNum] || 0);
         const savedD = Number(savedPref.durations?.[epNum] || v.duration || 0);
         const pct = savedD > 0 && savedT > 0 ? Math.min(100, Math.round((savedT / savedD) * 100)) : 0;
 
         const btn = document.createElement('button');
-        btn.className = `ep-btn ${isCurrent ? 'active' : ''} ${isWatched ? 'watched' : ''}`;
+        btn.className = `ep-btn ${isCurrent ? 'active' : ''} ${isWatchedEp ? 'watched' : isCheckedEp ? 'ep-checked' : ''}`;
         btn.title = savedT > 0 ? `Серия ${epNum} — остановлено на ${formatTime(savedT)}` : `Серия ${epNum}`;
         btn.innerHTML = `
           ${escapeHtml(epNum)}
           ${pct > 0 ? `<div class="ep-progress-bar"><span style="width:${pct}%"></span></div>` : ''}
         `;
-        btn.onclick = () => switchToEpisodeNumber(epNum);
+        btn.onclick = () => switchToEpisodeNumber(epNum, false, true);
         frag.appendChild(btn);
       }
       grid.appendChild(frag);
@@ -1385,7 +1448,7 @@
       }
     };
 
-    $('episodeSearchInput').oninput = () => renderEpisodeButtons(epVideos, watchedSet, savedPref);
+    $('episodeSearchInput').oninput = () => renderEpisodeButtons(epVideos, watchedSet, savedPref, checkedSet);
 
     const curIdx = epVideos.findIndex((x) => String(x.number) === String(state.selectedEpisode));
     $('prevEpBtn').disabled = curIdx <= 0;
@@ -1400,15 +1463,36 @@
     markBtn.classList.toggle('watched-on', curWatched);
     markBtn.textContent = curWatched ? '✓ Просмотрено' : 'Отметить просмотренной';
     markBtn.onclick = async () => {
+      const wasWatchedAnime = isWatched(state.currentAnime.anime_id);
       state.session = await api.toggleEpisodeWatched(
         state.currentAnime.anime_id,
-        state.selectedEpisode
+        state.selectedEpisode,
+        buildCurrentAnimeMeta(true)
       );
+      refreshSessionHeaderOnly();
+      if (!wasWatchedAnime && isWatched(state.currentAnime.anime_id)) {
+        renderAnimeDetailHeader(state.currentAnime);
+        showToast(`🎉 Все серии пройдены — «${state.currentAnime.title}» добавлено в «Просмотренные»!`);
+      }
       refreshPlayersAndEpisodes(true, state.liveTime);
     };
+
+    const markAllBtn = $('markAllEpsWatchedBtn');
+    if (markAllBtn) {
+      markAllBtn.onclick = async () => {
+        state.session = await api.markAllEpisodesWatched({
+          ...buildCurrentAnimeMeta(true),
+          episodes: epVideos.map((v) => String(v.number))
+        });
+        refreshSessionHeaderOnly();
+        renderAnimeDetailHeader(state.currentAnime);
+        refreshPlayersAndEpisodes(true, state.liveTime);
+        showToast(`✓ Все ${epVideos.length} серий отмечены — добавлено в «Просмотренные»!`);
+      };
+    }
   }
 
-  function switchToEpisodeNumber(epNum, startAtZero = false) {
+  async function switchToEpisodeNumber(epNum, startAtZero = false, explicitUserClick = false) {
     if (!state.currentAnime) return;
     // Immediately detach old player BEFORE changing selectedEpisode so old episode ticks never overwrite new episode!
     teardownPlayers();
@@ -1418,6 +1502,19 @@
     lastPersistedSec = -1;
 
     state.selectedEpisode = String(epNum);
+    if (explicitUserClick) {
+      const wasW = isWatched(state.currentAnime.anime_id);
+      state.session = await api.recordEpisodeChecked(
+        state.currentAnime.anime_id,
+        state.selectedEpisode,
+        buildCurrentAnimeMeta(true)
+      );
+      refreshSessionHeaderOnly();
+      if (!wasW && isWatched(state.currentAnime.anime_id)) {
+        renderAnimeDetailHeader(state.currentAnime);
+        showToast(`🎉 Все серии чекнуты — «${state.currentAnime.title}» в разделе «Просмотренные»!`);
+      }
+    }
     const epObj = (state.currentEpVideos || []).find((v) => String(v.number) === String(epNum));
     const epSaved = startAtZero
       ? 0
@@ -1891,6 +1988,7 @@
     const snapshotDuration = state.liveDuration;
     lastPersistedSec = snapshotTime;
 
+    const wasWatchedBefore = isWatched(state.currentAnime.anime_id);
     const updated = await api.updateProgress({
       animeId: state.currentAnime.anime_id,
       animeUrl: state.currentAnime.anime_url || '',
@@ -1899,8 +1997,10 @@
       year: state.currentAnime.year,
       type: state.currentAnime.type?.shortname || '',
       rating: getRating(state.currentAnime) || null,
+      status: state.currentAnime.anime_status?.alias || '',
       totalEpisodes: state.currentAnime.episodes?.count || 0,
       airedEpisodes: state.currentAnime.episodes?.aired || 0,
+      availableEpisodes: (state.currentEpVideos || []).map((v) => String(v.number)),
       episode: snapshotEpisode,
       videoId: snapshotVideoId,
       dubbing: state.selectedDubbing,
@@ -1914,6 +2014,10 @@
     if (snapshotLoadId !== state.stageLoadId) return;
     state.session = updated;
     refreshSessionHeaderOnly();
+    if (!wasWatchedBefore && isWatched(state.currentAnime.anime_id)) {
+      renderAnimeDetailHeader(state.currentAnime);
+      showToast(`🎉 Все серии просмотрены — «${state.currentAnime.title}» в разделе «Просмотренные»!`);
+    }
   }
 
   /* ==================== WHOLE-ANIME BATCH DOWNLOADER UI ==================== */
@@ -2068,6 +2172,213 @@
     }
   });
 
+  /* ==================== WATCHED ANIME COLLECTION & SMART BACKGROUND IMPORTER ==================== */
+  function estimateParsedTitlesCount(raw) {
+    if (!raw || !raw.trim()) return 0;
+    const pre = raw.replace(/\s+(?=(?:[#№]?\d{1,3}[.)]\s+[А-ЯЁA-Z]))/gu, '\n');
+    const parts = pre
+      .split(/[\n\r;|•,\t]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2 && /[\p{L}\p{N}]/u.test(s));
+    return parts.length;
+  }
+
+  function createWatchedCardElement(item) {
+    const card = document.createElement('div');
+    card.className = 'anime-card card-enter';
+    const subParts = [
+      item.year ? `${item.year} г.` : '',
+      item.type || '',
+      item.totalEpisodes ? `${item.totalEpisodes} эп.` : ''
+    ].filter(Boolean);
+
+    const sourceNote = item.matchedQuery
+      ? `<div class="watched-typo-note" title="Найдено с исправлением опечатки по запросу: ${escapeHtml(item.matchedQuery)}">🪄 по запросу: «${escapeHtml(item.matchedQuery)}»</div>`
+      : item.source === 'auto'
+        ? `<div class="watched-source-note">✓ Все серии пройдены в приложении</div>`
+        : item.source === 'import'
+          ? `<div class="watched-source-note">📥 Добавлено фоновым поиском</div>`
+          : `<div class="watched-source-note">✓ Отмечено просмотренным</div>`;
+
+    card.innerHTML = `
+      <div class="card-poster-wrap">
+        ${item.poster ? `<img src="${escapeHtml(item.poster)}" loading="lazy" decoding="async" alt="${escapeHtml(item.title)}" />` : ''}
+        ${item.rating ? `<div class="card-rating-badge">★ ${escapeHtml(item.rating)}</div>` : ''}
+        <div class="card-watched-pill">✓ Просмотрено</div>
+        <button class="card-stack-quick remove-watched-btn" title="Убрать из просмотренных">✕</button>
+      </div>
+      <div class="card-body">
+        <div class="card-title">${escapeHtml(item.title)}</div>
+        <div class="card-sub">${escapeHtml(subParts.join(' • '))}</div>
+        ${sourceNote}
+      </div>
+    `;
+
+    card.querySelector('.remove-watched-btn').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      state.session = await api.removeWatchedAnime(item.animeId);
+      refreshSessionHeaderOnly();
+      renderWatchedView(true);
+      showToast(`Удалено из просмотренных: ${item.title}`);
+    });
+
+    card.addEventListener('click', () => openAnime(item.animeId));
+    return card;
+  }
+
+  function syncWatchedMatcherBanner(st) {
+    if (st) state.watchedMatcherStatus = st;
+    const cur = state.watchedMatcherStatus || {};
+    const banner = $('watchedBgStatusBanner');
+    if (!banner) return;
+
+    if (!cur.running) {
+      banner.classList.add('hidden');
+      return;
+    }
+
+    banner.classList.remove('hidden');
+    const pct = cur.total > 0 ? Math.min(100, Math.round((cur.processed / cur.total) * 100)) : 15;
+    $('watchedBgProgressFill').style.width = `${pct}%`;
+    $('watchedBgCounterPill').textContent = `${cur.processed} / ${cur.total}`;
+    $('watchedBgStatusTitle').textContent = cur.currentQuery
+      ? `Фоновый поиск: «${cur.currentQuery}»`
+      : 'Фоновый поиск и сопоставление аниме...';
+    $('watchedBgStatusSub').textContent = `Найдено: ${cur.matchedCount} • Не удалось найти: ${cur.notFoundCount} • Вы можете свободно пользоваться приложением`;
+  }
+
+  function renderUnresolvedWatchedBox() {
+    const unresolved = state.session.unresolvedWatched || [];
+    const box = $('watchedUnresolvedBox');
+    const listEl = $('watchedUnresolvedList');
+    if (!box || !listEl) return;
+
+    const notFoundOrPending = unresolved.filter(
+      (u) => u.status === 'not_found' || u.status === 'pending' || u.status === 'searching'
+    );
+    if (!notFoundOrPending.length) {
+      box.classList.add('hidden');
+      listEl.innerHTML = '';
+      return;
+    }
+
+    box.classList.remove('hidden');
+    $('watchedUnresolvedCount').textContent = String(notFoundOrPending.length);
+    listEl.innerHTML = '';
+
+    const frag = document.createDocumentFragment();
+    for (const u of notFoundOrPending) {
+      const isBusy = u.status === 'pending' || u.status === 'searching';
+      const row = document.createElement('div');
+      row.className = 'unresolved-row';
+      row.innerHTML = `
+        <div class="unresolved-left">
+          <span class="unresolved-badge ${isBusy ? 'searching' : 'not-found'}">
+            ${isBusy ? '⏳ Ищем в фоне...' : '⚠ Не найдено'}
+          </span>
+          <input type="text" class="unresolved-edit-input" value="${escapeHtml(u.rawQuery)}" ${isBusy ? 'disabled' : ''} title="Исправьте название и нажмите «Повторить»" />
+        </div>
+        <div class="unresolved-actions">
+          ${
+            !isBusy && u.bestGuess
+              ? `<button class="btn-guess-accept" title="Принять похожее совпадение">Возможно: «${escapeHtml(u.bestGuess.title)}» ✓</button>`
+              : ''
+          }
+          ${!isBusy ? `<button class="btn-mini retry-unres-btn">↻ Повторить</button>` : ''}
+          <button class="btn-mini del-unres-btn" title="Удалить запись">✕</button>
+        </div>
+      `;
+
+      const inputEl = row.querySelector('.unresolved-edit-input');
+      const retryBtn = row.querySelector('.retry-unres-btn');
+      if (retryBtn) {
+        retryBtn.onclick = async () => {
+          const nextQ = inputEl.value.trim();
+          if (!nextQ) return;
+          state.session = await api.retryUnresolvedWatched(u.id, nextQ);
+          renderWatchedView(false);
+        };
+      }
+      if (inputEl) {
+        inputEl.addEventListener('keydown', async (e) => {
+          if (e.key === 'Enter' && inputEl.value.trim()) {
+            state.session = await api.retryUnresolvedWatched(u.id, inputEl.value.trim());
+            renderWatchedView(false);
+          }
+        });
+      }
+
+      const guessBtn = row.querySelector('.btn-guess-accept');
+      if (guessBtn) {
+        guessBtn.onclick = async () => {
+          state.session = await api.acceptUnresolvedGuess(u.id);
+          refreshSessionHeaderOnly();
+          renderWatchedView(true);
+          showToast(`✓ Добавлено в просмотренные: ${u.bestGuess.title}`);
+        };
+      }
+
+      row.querySelector('.del-unres-btn').onclick = async () => {
+        state.session = await api.removeUnresolvedWatched(u.id);
+        renderUnresolvedWatchedBox();
+      };
+
+      frag.appendChild(row);
+    }
+    listEl.appendChild(frag);
+  }
+
+  function renderWatchedView(resetGrid = true) {
+    const allWatched = state.session.watchedAnime || [];
+    const appCount = allWatched.filter((x) => x.source !== 'import').length;
+    const importCount = allWatched.filter((x) => x.source === 'import').length;
+
+    $('wFilterAllBtn').textContent = `Все (${allWatched.length})`;
+    $('wFilterAppBtn').textContent = `Просмотрено в приложении (${appCount})`;
+    $('wFilterImportBtn').textContent = `Импортировано списком (${importCount})`;
+
+    syncWatchedMatcherBanner();
+    renderUnresolvedWatchedBox();
+
+    const q = (state.watchedSearchQuery || '').toLowerCase().trim();
+    const filtered = allWatched.filter((item) => {
+      if (state.watchedFilterSource === 'app' && item.source === 'import') return false;
+      if (state.watchedFilterSource === 'import' && item.source !== 'import') return false;
+      if (q) {
+        const hay = `${item.title || ''} ${item.matchedQuery || ''} ${item.year || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    state.watchedFilteredList = filtered;
+
+    if (!resetGrid) return;
+    const grid = $('watchedAnimeGrid');
+    grid.innerHTML = '';
+    state.watchedRenderedCount = 0;
+
+    if (!filtered.length) {
+      grid.innerHTML = `<div class="empty-box">В этом разделе пока нет аниме.<br/>Смотрите серии до конца, отмечайте их галочкой или нажмите <b>«✨ + Добавить списком»</b> выше, чтобы загрузить свои просмотренные аниме в произвольном формате!</div>`;
+      return;
+    }
+
+    appendNextWatchedChunk();
+  }
+
+  function appendNextWatchedChunk() {
+    const list = state.watchedFilteredList || [];
+    if (state.watchedRenderedCount >= list.length) return;
+    const slice = list.slice(state.watchedRenderedCount, state.watchedRenderedCount + 48);
+    state.watchedRenderedCount += slice.length;
+    const grid = $('watchedAnimeGrid');
+    const frag = document.createDocumentFragment();
+    for (const item of slice) {
+      frag.appendChild(createWatchedCardElement(item));
+    }
+    grid.appendChild(frag);
+  }
+
   /* ==================== UNIVERSAL INTERSECTION OBSERVER INFINITE SCROLL ==================== */
   function setupInfiniteScrollObservers() {
     const viewport = $('mainViewport');
@@ -2084,6 +2395,8 @@
             loadMoreSimilarAnime(false);
           } else if (id === 'scheduleInfiniteSentinel' && state.currentView === 'schedule') {
             appendNextScheduleChunk();
+          } else if (id === 'watchedInfiniteSentinel' && state.currentView === 'watched') {
+            appendNextWatchedChunk();
           }
         }
       },
@@ -2093,8 +2406,13 @@
       }
     );
 
-    ['catalogInfiniteSentinel', 'homeInfiniteSentinel', 'similarInfiniteSentinel', 'scheduleInfiniteSentinel'].forEach(
-      (id) => {
+    [
+      'catalogInfiniteSentinel',
+      'homeInfiniteSentinel',
+      'similarInfiniteSentinel',
+      'scheduleInfiniteSentinel',
+      'watchedInfiniteSentinel'
+    ].forEach((id) => {
         const el = $(id);
         if (el) io.observe(el);
       }
@@ -2652,6 +2970,90 @@
     api.onDownloadUpdate((jobs) => {
       state.downloadJobs = jobs;
       renderDownloadsView();
+    });
+
+    // Watched Collection & Smart Arbitrary-Format Importer Controls
+    $('toggleWatchedImportBtn').onclick = () => {
+      const card = $('watchedImportCard');
+      card.classList.toggle('hidden');
+      if (!card.classList.contains('hidden')) {
+        $('watchedBulkInput').focus();
+      }
+    };
+
+    $('watchedBulkInput').addEventListener('input', () => {
+      const cnt = estimateParsedTitlesCount($('watchedBulkInput').value);
+      $('watchedParsedPreviewText').textContent =
+        cnt > 0
+          ? `Распознано позиций для фонового поиска: ${cnt}`
+          : 'Введите одно или несколько названий для фонового распознавания';
+    });
+
+    $('clearWatchedTextareaBtn').onclick = () => {
+      $('watchedBulkInput').value = '';
+      $('watchedParsedPreviewText').textContent =
+        'Введите одно или несколько названий для фонового распознавания';
+    };
+
+    $('runWatchedImportBtn').onclick = async () => {
+      const raw = $('watchedBulkInput').value.trim();
+      if (!raw) {
+        showToast('Введите названия аниме в текстовое поле');
+        return;
+      }
+      const res = await api.importWatchedBulk(raw);
+      if (res && res.sessionState) {
+        state.session = res.sessionState;
+      }
+      $('watchedBulkInput').value = '';
+      $('watchedParsedPreviewText').textContent =
+        'Список отправлен в фоновую очередь — можно продолжать пользоваться приложением!';
+      refreshSessionHeaderOnly();
+      renderWatchedView(true);
+      if (res.enqueuedCount > 0) {
+        showToast(`🚀 Запущен фоновый поиск ${res.enqueuedCount} аниме!`);
+      } else if (res.alreadyWatchedCount > 0) {
+        showToast(`Все указанные тайтлы (${res.alreadyWatchedCount}) уже есть в просмотренных`);
+      }
+    };
+
+    $('clearUnresolvedBtn').onclick = async () => {
+      state.session = await api.clearUnresolvedWatched();
+      renderUnresolvedWatchedBox();
+      showToast('Список ненайденных записей очищен');
+    };
+
+    document.querySelectorAll('#watchedSourcePills .btn-pill').forEach((pill) => {
+      pill.onclick = () => {
+        document
+          .querySelectorAll('#watchedSourcePills .btn-pill')
+          .forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+        state.watchedFilterSource = pill.dataset.wfilter || 'all';
+        renderWatchedView(true);
+      };
+    });
+
+    $('watchedLocalSearchInput').addEventListener('input', (e) => {
+      state.watchedSearchQuery = e.target.value;
+      renderWatchedView(true);
+    });
+
+    api.onWatchedMatcherStatus((st) => {
+      const wasRunning = state.watchedMatcherStatus?.running;
+      if (st.sessionState) {
+        state.session = st.sessionState;
+        refreshSessionHeaderOnly();
+      }
+      syncWatchedMatcherBanner(st);
+      if (state.currentView === 'watched') {
+        renderWatchedView(true);
+      }
+      if (wasRunning && !st.running && st.total > 0) {
+        showToast(
+          `✓ Фоновый поиск завершен: добавлено ${st.matchedCount}${st.notFoundCount > 0 ? `, не найдено: ${st.notFoundCount}` : ''}`
+        );
+      }
     });
 
     // Sidebar Update Button & GitHub Auto-Update Modal

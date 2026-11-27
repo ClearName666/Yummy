@@ -86,6 +86,11 @@
           <span class="nav-label">Стопка</span>
           <span class="nav-badge hidden" id="navStackBadge">0</span>
         </button>
+        <button class="nav-btn" data-view="watched">
+          <span class="nav-ico">✓</span>
+          <span class="nav-label">Просмотрено</span>
+          <span class="nav-badge emerald-badge hidden" id="navWatchedBadge">0</span>
+        </button>
         <button class="nav-btn" data-view="downloads">
           <span class="nav-ico">⬇</span>
           <span class="nav-label">Загрузки</span>
@@ -365,6 +370,113 @@
         <div class="stack-full-list" id="fullStackList"></div>
       </section>
 
+      <!-- VIEW: WATCHED ANIME COLLECTION & SMART TYPO-TOLERANT BACKGROUND IMPORTER -->
+      <section class="view-page" id="view-watched">
+        <div class="section-header">
+          <div>
+            <h1 class="page-main-title">✓ Просмотренные аниме</h1>
+            <p class="section-sub">
+              Аниме попадают сюда автоматически, когда все серии просмотрены или отмечены, либо через умный фоновый поиск по вашему списку.
+            </p>
+          </div>
+          <div class="section-actions">
+            <button class="btn-primary" id="toggleWatchedImportBtn">✨ + Добавить списком</button>
+            <button class="btn-obsidian" data-goto="catalog">В каталог →</button>
+          </div>
+        </div>
+
+        <!-- Smart Arbitrary-Format Importer Panel -->
+        <div class="watched-import-card hidden" id="watchedImportCard">
+          <div class="watched-import-top">
+            <div>
+              <h3 class="watched-import-title">🪄 Умное добавление аниме в произвольном формате</h3>
+              <p class="watched-import-sub">
+                Перечисляйте через запятую, с новой строки, точкой с запятой, нумерованным списком или ссылками — программа сама исправит опечатки и найдет тайтлы в фоне.
+              </p>
+            </div>
+            <div class="watched-format-tags">
+              <span class="meta-pill">Через запятую</span>
+              <span class="meta-pill">Построчно</span>
+              <span class="meta-pill">1. 2. 3.</span>
+              <span class="meta-pill gold">Автоисправление опечаток</span>
+            </div>
+          </div>
+
+          <textarea
+            id="watchedBulkInput"
+            class="oled-textarea"
+            rows="4"
+            placeholder="Вставьте ваш список просмотренного аниме в любом виде...&#10;Например: Вайлет Эвергарден, Тетрать смерти (10/10), Атака тетанов&#10;1. Магичекая битва&#10;2. Клинок расекающий демонов"
+          ></textarea>
+
+          <div class="watched-import-footer">
+            <span class="watched-preview-count" id="watchedParsedPreviewText">
+              Введите одно или несколько названий для фонового распознавания
+            </span>
+            <div class="watched-import-btns">
+              <button class="btn-obsidian" id="clearWatchedTextareaBtn">Очистить</button>
+              <button class="btn-primary" id="runWatchedImportBtn">🚀 Найти и добавить в фоне</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Non-Blocking Background Matcher Live Progress -->
+        <div class="watched-bg-banner hidden" id="watchedBgStatusBanner">
+          <div class="watched-bg-row">
+            <div class="watched-bg-left">
+              <span class="loader-ring" id="watchedBgSpinner"></span>
+              <div>
+                <div class="watched-bg-title" id="watchedBgStatusTitle">Фоновый поиск аниме...</div>
+                <div class="watched-bg-sub" id="watchedBgStatusSub">Подготовка очереди...</div>
+              </div>
+            </div>
+            <span class="current-ep-pill" id="watchedBgCounterPill">0 / 0</span>
+          </div>
+          <div class="stack-progress-track" style="margin-top:10px;height:6px;">
+            <div class="stack-progress-fill" id="watchedBgProgressFill" style="width:0%"></div>
+          </div>
+        </div>
+
+        <!-- Unresolved / Could Not Find Block -->
+        <div class="watched-unresolved-box hidden" id="watchedUnresolvedBox">
+          <div class="watched-unresolved-header">
+            <div>
+              <h3 class="watched-unresolved-title">
+                ⚠ Не удалось распознать (<span id="watchedUnresolvedCount">0</span>)
+              </h3>
+              <p class="section-sub">
+                Эти записи не удалось однозначно сопоставить с каталогом — вы можете поправить опечатку прямо в строке и нажать «Повторить»
+              </p>
+            </div>
+            <button class="btn-obsidian btn-danger-subtle" id="clearUnresolvedBtn">Очистить ненайденные</button>
+          </div>
+          <div class="watched-unresolved-list" id="watchedUnresolvedList"></div>
+        </div>
+
+        <!-- Watched Collection Filter Toolbar -->
+        <div class="watched-toolbar">
+          <div class="preset-pills" id="watchedSourcePills">
+            <button class="btn-pill active" data-wfilter="all" id="wFilterAllBtn">Все (0)</button>
+            <button class="btn-pill" data-wfilter="app" id="wFilterAppBtn">Просмотрено в приложении (0)</button>
+            <button class="btn-pill" data-wfilter="import" id="wFilterImportBtn">Импортировано списком (0)</button>
+          </div>
+          <input
+            type="text"
+            id="watchedLocalSearchInput"
+            class="oled-input watched-search-input"
+            placeholder="Поиск среди просмотренных..."
+          />
+        </div>
+
+        <div class="anime-grid" id="watchedAnimeGrid"></div>
+        <div class="infinite-sentinel" id="watchedInfiniteSentinel">
+          <div class="oled-scroll-loader hidden" id="watchedScrollLoader">
+            <span class="loader-ring"></span>
+            <span>Подгрузка коллекции...</span>
+          </div>
+        </div>
+      </section>
+
       <!-- VIEW: WHOLE-ANIME DOWNLOAD MANAGER -->
       <section class="view-page" id="view-downloads">
         <div class="centered-page-wrap">
@@ -625,12 +737,17 @@
           <div class="episodes-panel">
             <div class="episodes-header">
               <h3>Список серий <span id="episodesTotalLabel" class="muted-count"></span></h3>
-              <input
-                type="text"
-                id="episodeSearchInput"
-                class="oled-input oled-input-sm"
-                placeholder="Перейти к серии №..."
-              />
+              <div class="inline-row" style="gap:8px;">
+                <button class="btn-mini" id="markAllEpsWatchedBtn" title="Отметить все серии этого аниме просмотренными">
+                  ✓ Отметить все серии
+                </button>
+                <input
+                  type="text"
+                  id="episodeSearchInput"
+                  class="oled-input oled-input-sm"
+                  placeholder="Перейти к серии №..."
+                />
+              </div>
             </div>
             <div class="episodes-grid" id="episodesGrid"></div>
           </div>
