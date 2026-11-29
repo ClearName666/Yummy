@@ -89,6 +89,16 @@ contextBridge.exposeInMainWorld('yummyAPI', {
     ipcRenderer.on('win:state', handler);
     return () => ipcRenderer.removeListener('win:state', handler);
   },
+  onWindowEscape: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('win:escape', handler);
+    return () => ipcRenderer.removeListener('win:escape', handler);
+  },
+  onWindowF11: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('win:f11', handler);
+    return () => ipcRenderer.removeListener('win:f11', handler);
+  },
   onDownloadUpdate: (cb) => {
     const handler = (_event, jobs) => cb(jobs);
     ipcRenderer.on('download:update', handler);

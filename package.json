@@ -1,7 +1,7 @@
 {
   "name": "yummy-oled-desktop",
   "productName": "YummyOLED",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Современный десктопный аниме-клиент под Windows на базе Chromium (OLED Black UI, мульти-плеер, стопка просмотра, AdBlock, скачивание сезонов и GPU-апскейл Anime4K)",
   "main": "src/main/main.js",
   "author": "ClearName666",

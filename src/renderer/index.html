@@ -535,8 +535,11 @@
             </div>
 
             <div class="player-utility-btns">
-              <button class="btn-primary" id="marathonFullscreenBtn" title="Включить автопропуск опенинга + автопереход серий сразу в полноэкранном режиме">
+              <button class="btn-primary" id="marathonFullscreenBtn" title="Включить кастомный плеер с автопропуском опенинга и автопереходом серий в полном экране">
                 🍿 Авто-марафон ⛶
+              </button>
+              <button class="btn-obsidian btn-danger-subtle hidden" id="stopMarathonBtn" title="Выключить режим Авто-марафона">
+                ✕ Выкл. марафон
               </button>
               <button class="btn-obsidian" id="downloadWholeAnimeBtn" title="Скачать все серии этого аниме в выбранную папку">
                 ⬇ Скачать всё аниме
@@ -565,6 +568,42 @@
 
           <!-- Pure Black Video Stage -->
           <div class="player-stage" id="playerStage">
+            <!-- Always-Accessible Top Escape & Quick Switch Bar (Never traps user in fullscreen/iframe/loading/errors!) -->
+            <div class="stage-escape-bar hidden" id="stageEscapeToolbar">
+              <div class="stage-escape-left">
+                <button class="stage-esc-pill primary-esc" id="stageCollapseBtn" title="Выйти из полного экрана или свернуть плеер (Esc)">
+                  ↙ Свернуть плеер (Esc)
+                </button>
+                <span class="stage-esc-ep" id="stageEscEpLabel">Серия 1</span>
+              </div>
+              <div class="stage-escape-right">
+                <button class="stage-esc-pill" id="stageTopPrevEpBtn" title="Предыдущая серия">⏮ Пред.</button>
+                <button class="stage-esc-pill" id="stageTopNextEpBtn" title="Следующая серия">След. ⏭</button>
+                <button class="stage-esc-pill" id="stageSwitchBalancerBtn" title="Переключить на другой плеер">🔀 Сменить плеер</button>
+              </div>
+            </div>
+
+            <!-- Non-Blocking Episode Error & Recovery Overlay -->
+            <div class="stage-error-overlay hidden" id="stageErrorOverlay">
+              <div class="stage-error-card">
+                <div class="stage-error-icon">⚠</div>
+                <h3 class="stage-error-title" id="stageErrorTitle">Не удалось воспроизвести серию</h3>
+                <p class="stage-error-desc" id="stageErrorReasonText">
+                  Видеопоток этой серии временно недоступен или поврежден на выбранном балансере.
+                </p>
+                <div class="stage-error-countdown hidden" id="stageErrorAutoBox">
+                  <span id="stageErrorAutoText">Автопереход к следующей серии через 6 сек...</span>
+                  <button class="btn-mini" id="stageErrCancelAutoBtn">Остаться</button>
+                </div>
+                <div class="stage-error-actions">
+                  <button class="btn-primary" id="stageErrSwitchPlayerBtn">🔀 Другой плеер</button>
+                  <button class="btn-obsidian" id="stageErrRetryBtn">↻ Повторить</button>
+                  <button class="btn-obsidian" id="stageErrNextEpBtn">⏭ След. серия</button>
+                  <button class="btn-obsidian" id="stageErrCollapseBtn">↙ Свернуть (Esc)</button>
+                </div>
+              </div>
+            </div>
+
             <div class="player-placeholder" id="playerPlaceholder">
               Загрузка доступных видеоплееров...
             </div>
@@ -605,6 +644,14 @@
               ></video>
               <canvas id="gpuRenderCanvas" class="gpu-render-canvas hidden"></canvas>
 
+              <!-- Crisp Center Pause Indicator -->
+              <button class="hud-center-pause hidden" id="hudCenterPauseBtn" title="Продолжить воспроизведение (Пробел)">
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M8 5.14v14l11-7-11-7z"></path>
+                </svg>
+                <span>Пауза</span>
+              </button>
+
               <button class="stage-floating-skip hidden" id="stageFloatingSkipBtn">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
                   <path d="M5 5v14l11-7L5 5zm12 0v14h2V5h-2z"></path>
@@ -617,7 +664,12 @@
                   <span class="hud-ep-title" id="hudEpTitle">Серия 1</span>
                   <div class="hud-top-badges">
                     <span class="hud-badge hidden" id="hudGpuBadge">GPU</span>
-                    <span class="hud-badge hidden" id="hudMarathonBadge">Авто-марафон</span>
+                    <button class="hud-badge hud-badge-btn hidden" id="hudMarathonBadge" title="Нажмите, чтобы выключить режим Авто-марафона">
+                      🍿 Авто-марафон ВКЛ
+                    </button>
+                    <button class="hud-badge hud-badge-btn hidden" id="hudMinimizeStageBtn" title="Свернуть полный экран (Esc)">
+                      ↙ Свернуть (Esc)
+                    </button>
                   </div>
                 </div>
 
@@ -674,6 +726,8 @@
                         </svg>
                         <span id="hudSkipOpText">Опенинг</span>
                       </button>
+
+                      <select id="hudEpisodeSelect" class="hud-select" title="Выбрать серию вручную"></select>
 
                       <select id="hudQualitySelect" class="hud-select" title="Качество потока"></select>
 

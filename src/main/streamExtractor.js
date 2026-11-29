@@ -10,6 +10,24 @@ function normalizeUrl(u) {
   return s;
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 6500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeDubName(dub) {
+  return String(dub || '')
+    .toLowerCase()
+    .replace(/^озвучка\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * Decode Kodik's shifted-alphabet Base64 stream URLs automatically across any rotation offset.
  */
@@ -53,13 +71,17 @@ class StreamExtractor {
       return null;
     }
 
-    const r1 = await fetch(embedUrl, {
-      headers: {
-        Referer: 'https://old.yummyani.me/',
-        'User-Agent': USER_AGENT,
-        Accept: 'text/html,application/xhtml+xml,*/*'
-      }
-    });
+    const r1 = await fetchWithTimeout(
+      embedUrl,
+      {
+        headers: {
+          Referer: 'https://old.yummyani.me/',
+          'User-Agent': USER_AGENT,
+          Accept: 'text/html,application/xhtml+xml,*/*'
+        }
+      },
+      6500
+    );
     if (!r1.ok) {
       throw new Error(`Kodik embed HTTP ${r1.status}`);
     }
@@ -78,13 +100,17 @@ class StreamExtractor {
         pageHtml.match(/<iframe[^>]+src="([^"]+)"/)?.[1];
       if (inner) {
         activeEmbedUrl = normalizeUrl(inner);
-        const rInner = await fetch(activeEmbedUrl, {
-          headers: {
-            Referer: embedUrl,
-            Cookie: cookies,
-            'User-Agent': USER_AGENT
-          }
-        });
+        const rInner = await fetchWithTimeout(
+          activeEmbedUrl,
+          {
+            headers: {
+              Referer: embedUrl,
+              Cookie: cookies,
+              'User-Agent': USER_AGENT
+            }
+          },
+          6500
+        );
         pageHtml = await rInner.text();
       }
     }
@@ -136,18 +162,22 @@ class StreamExtractor {
         info: '{}'
       });
 
-      const resp = await fetch(`https://${playerDomain}${epPath}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'X-Requested-With': 'XMLHttpRequest',
-          Referer: activeEmbedUrl,
-          Origin: `https://${playerDomain}`,
-          Cookie: cookies,
-          'User-Agent': USER_AGENT
+      const resp = await fetchWithTimeout(
+        `https://${playerDomain}${epPath}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+            Referer: activeEmbedUrl,
+            Origin: `https://${playerDomain}`,
+            Cookie: cookies,
+            'User-Agent': USER_AGENT
+          },
+          body
         },
-        body
-      });
+        6500
+      );
       if (!resp.ok) return null;
       const text = await resp.text();
       if (!text.trim().startsWith('{')) return null;
@@ -315,67 +345,112 @@ class StreamExtractor {
   }
 
   /**
-   * Resolve best direct stream for a given episode, preferring Kodik for the same dubbing (instant & multi-quality),
-   * then falling back to hidden-window sniffing or live-captured stream URL.
+   * Resolve best direct stream for a given episode:
+   * 1) Selected videoObj (if Kodik) or same-episode + same-dubbing Kodik mirror (instant ~250ms multi-quality HLS)
+   * 2) Hidden-window stream sniffer on selected videoObj (Alloha, CVH, etc.)
+   * 3) Automatic failover to any working alternate balancer of the exact same episode if primary source is broken
    */
-  async resolveEpisodeStream({ videoObj, allVideos = [], preferredQuality = 'best', liveCapturedUrl = '' }) {
-    const candidates = [];
-    if (videoObj?.iframe_url?.includes('kodik')) {
-      candidates.push(videoObj);
+  async resolveEpisodeStream({ videoObj, allVideos = [], preferredQuality = 'best', excludeUrls = [] }) {
+    const excluded = new Set((Array.isArray(excludeUrls) ? excludeUrls : []).map(normalizeUrl));
+    const targetEp = String(videoObj?.number || '1');
+    const targetDubNorm = normalizeDubName(videoObj?.data?.dubbing);
+
+    const sameDubKodikCandidates = [];
+    if (videoObj?.iframe_url?.includes('kodik') && !excluded.has(normalizeUrl(videoObj.iframe_url))) {
+      sameDubKodikCandidates.push(videoObj);
     }
 
-    // Check if same dubbing + episode also has a Kodik entry (for fast multi-quality HLS)
     if (videoObj && Array.isArray(allVideos)) {
-      const sameEpKodik = allVideos.find(
-        (v) =>
-          String(v.number) === String(videoObj.number) &&
-          (v.data?.dubbing || '') === (videoObj.data?.dubbing || '') &&
-          String(v.iframe_url || '').includes('kodik')
-      );
-      if (sameEpKodik && !candidates.includes(sameEpKodik)) {
-        candidates.push(sameEpKodik);
-      }
-      // Or any Kodik entry for this episode if videoObj has no dubbing match
-      const anyEpKodik = allVideos.find(
-        (v) =>
-          String(v.number) === String(videoObj.number) &&
-          String(v.iframe_url || '').includes('kodik')
-      );
-      if (anyEpKodik && !candidates.includes(anyEpKodik)) {
-        candidates.push(anyEpKodik);
+      for (const v of allVideos) {
+        if (String(v.number) !== targetEp) continue;
+        if (!String(v.iframe_url || '').includes('kodik')) continue;
+        if (excluded.has(normalizeUrl(v.iframe_url))) continue;
+        if (normalizeDubName(v.data?.dubbing) === targetDubNorm && !sameDubKodikCandidates.includes(v)) {
+          sameDubKodikCandidates.push(v);
+        }
       }
     }
 
-    for (const cand of candidates) {
+    // Step 1: Fast Kodik extraction for matching dubbing
+    for (const cand of sameDubKodikCandidates) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const res = await this.extractFromKodik(cand.iframe_url);
           if (res && res.bestUrl) {
             const chosenUrl = this._pickQualityUrl(res.qualities, preferredQuality) || res.bestUrl;
-            return { ...res, chosenUrl };
+            return { ...res, chosenUrl, sourceIframeUrl: normalizeUrl(cand.iframe_url) };
           }
         } catch (_) {
-          if (attempt === 0) await new Promise((r) => setTimeout(r, 450));
+          if (attempt === 0) await new Promise((r) => setTimeout(r, 350));
         }
       }
     }
 
-    if (liveCapturedUrl && (liveCapturedUrl.includes('.m3u8') || liveCapturedUrl.includes('.mp4'))) {
-      return {
-        provider: 'captured',
-        type: liveCapturedUrl.includes('.m3u8') ? 'hls' : 'mp4',
-        bestQuality: 'auto',
-        bestUrl: liveCapturedUrl,
-        chosenUrl: liveCapturedUrl,
-        qualities: { auto: liveCapturedUrl },
-        referer: videoObj?.iframe_url || 'https://old.yummyani.me/',
-        skips: null
-      };
+    // Step 2: If selected player is non-Kodik (Alloha/CVH/etc.), sniff its direct stream with fast 5.5s timeout
+    if (
+      videoObj?.iframe_url &&
+      !videoObj.iframe_url.includes('kodik') &&
+      !excluded.has(normalizeUrl(videoObj.iframe_url))
+    ) {
+      try {
+        const sniffed = await this.sniffViaHiddenWindow(videoObj.iframe_url, 5500);
+        if (sniffed && sniffed.bestUrl) {
+          return {
+            ...sniffed,
+            chosenUrl: sniffed.bestUrl,
+            sourceIframeUrl: normalizeUrl(videoObj.iframe_url)
+          };
+        }
+      } catch (_) {}
     }
 
-    if (videoObj?.iframe_url) {
-      const sniffed = await this.sniffViaHiddenWindow(videoObj.iframe_url);
-      return { ...sniffed, chosenUrl: sniffed.bestUrl };
+    // Step 3: Failover — if this episode's primary source is broken, try alternate Kodik/other balancers for the same episode
+    if (Array.isArray(allVideos) && allVideos.length > 0) {
+      const backupKodiks = allVideos.filter(
+        (v) =>
+          String(v.number) === targetEp &&
+          String(v.iframe_url || '').includes('kodik') &&
+          !sameDubKodikCandidates.includes(v) &&
+          !excluded.has(normalizeUrl(v.iframe_url))
+      );
+      for (const backup of backupKodiks.slice(0, 3)) {
+        try {
+          const res = await this.extractFromKodik(backup.iframe_url);
+          if (res && res.bestUrl) {
+            const chosenUrl = this._pickQualityUrl(res.qualities, preferredQuality) || res.bestUrl;
+            return {
+              ...res,
+              chosenUrl,
+              usedFallbackBalancer: true,
+              fallbackDubbing: backup.data?.dubbing || '',
+              sourceIframeUrl: normalizeUrl(backup.iframe_url)
+            };
+          }
+        } catch (_) {}
+      }
+
+      const backupOthers = allVideos.filter(
+        (v) =>
+          String(v.number) === targetEp &&
+          v !== videoObj &&
+          !String(v.iframe_url || '').includes('kodik') &&
+          v.iframe_url &&
+          !excluded.has(normalizeUrl(v.iframe_url))
+      );
+      for (const backup of backupOthers.slice(0, 2)) {
+        try {
+          const sniffed = await this.sniffViaHiddenWindow(backup.iframe_url, 5000);
+          if (sniffed && sniffed.bestUrl) {
+            return {
+              ...sniffed,
+              chosenUrl: sniffed.bestUrl,
+              usedFallbackBalancer: true,
+              fallbackDubbing: backup.data?.dubbing || '',
+              sourceIframeUrl: normalizeUrl(backup.iframe_url)
+            };
+          }
+        } catch (_) {}
+      }
     }
 
     throw new Error('Не удалось извлечь прямой видеопоток для этой серии');

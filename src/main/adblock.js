@@ -305,6 +305,27 @@ const CHILD_FRAME_BRIDGE_SCRIPT = `
   let cachedVideo = null;
   let lastSentTime = -1;
   let sentEnded = false;
+  let sentError = false;
+  const bootedAt = Date.now();
+
+  // Forward Escape & F11 from inside nested player iframes so focus never traps the user
+  window.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' || e.key === 'F11') {
+      try {
+        window.top.postMessage({ __yummyBridgeKey: e.key }, '*');
+      } catch (_) {}
+    }
+  }, true);
+
+  function detectVisibleBalancerError() {
+    try {
+      const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 600);
+      const m = bodyText.match(/(видео недоступно|файл не найден|видео удалено|ошибка загрузки|ошибка воспроизведения|заблокировано в вашем регионе|контент недоступен|video not found|file not found|error loading media)/i);
+      return m ? m[1] : '';
+    } catch (_) {
+      return '';
+    }
+  }
 
   function findBestVideo() {
     if (cachedVideo && cachedVideo.isConnected && (Number(cachedVideo.duration) || 0) > 25) {
@@ -320,7 +341,31 @@ const CHILD_FRAME_BRIDGE_SCRIPT = `
   setInterval(function() {
     if (document.hidden) return;
     const v = findBestVideo();
-    if (!v) return;
+    const hasLoadedMedia = Boolean(v && (v.readyState >= 1 || (Number(v.duration) || 0) > 5));
+
+    if (!hasLoadedMedia) {
+      if (!sentError && Date.now() - bootedAt > 2800) {
+        const errTxt = detectVisibleBalancerError();
+        if (errTxt) {
+          sentError = true;
+          try {
+            window.top.postMessage({ __yummyBridgeError: true, reason: errTxt }, '*');
+          } catch (_) {}
+        }
+      }
+      if (!v) return;
+    }
+
+    if (v.error && !sentError) {
+      sentError = true;
+      try {
+        window.top.postMessage({
+          __yummyBridgeError: true,
+          reason: 'Ошибка декодирования или загрузки видеопотока (код ' + (v.error.code || 0) + ')'
+        }, '*');
+      } catch (_) {}
+      return;
+    }
 
     if (window.__yummyPendingSeek !== undefined && window.__yummyPendingSeek !== null && v.readyState >= 1) {
       const target = Number(window.__yummyPendingSeek);

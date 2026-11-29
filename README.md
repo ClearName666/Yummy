@@ -12,7 +12,7 @@
 [![WebGPU](https://img.shields.io/badge/Upscaler-WebGPU%20Anime4K-00d68f?style=for-the-badge)](https://github.com/ClearName666/Yummy)
 [![License](https://img.shields.io/github/license/ClearName666/Yummy?style=for-the-badge&color=8b5cf6)](LICENSE)
 
-[**⬇ Скачать установщик `YummyOLED-Setup-1.1.0.exe`**](https://github.com/ClearName666/Yummy/releases/latest) • [**Галерея интерфейса**](#-интерфейс-и-разделы-приложения) • [**Сообщить об ошибке**](https://github.com/ClearName666/Yummy/issues)
+[**⬇ Скачать установщик `YummyOLED-Setup-1.1.1.exe`**](https://github.com/ClearName666/Yummy/releases/latest) • [**Галерея интерфейса**](#-интерфейс-и-разделы-приложения) • [**Сообщить об ошибке**](https://github.com/ClearName666/Yummy/issues)
 
 </div>
 
@@ -68,11 +68,11 @@
 
 ## 🚀 Установка в Windows
 
-1. Перейдите в раздел [**Releases**](https://github.com/ClearName666/Yummy/releases/latest) и скачайте **`YummyOLED-Setup-1.1.0.exe`**.
+1. Перейдите в раздел [**Releases**](https://github.com/ClearName666/Yummy/releases/latest) и скачайте **`YummyOLED-Setup-1.1.1.exe`**.
 2. Запустите установщик, при желании выберите папку установки (по умолчанию `%LocalAppData%\Programs\YummyOLED`, права администратора не требуются) и отметьте нужные ярлыки.
 3. Нажмите **«Установить YummyOLED →»** — приложение готово к работе!
 
-> 💡 **Если у вас уже установлена версия `v1.0.0`:** просто откройте `YummyOLED` и нажмите подсветившуюся зеленую кнопку **`v1.1.0`** в левой боковой панели — программа обновится и перезапустится сама!
+> 💡 **Если у вас уже установлена предыдущая версия (`v1.0.0` / `v1.1.0`):** просто откройте `YummyOLED` и нажмите подсветившуюся зеленую кнопку **`v1.1.1`** в левой боковой панели — программа обновится и перезапустится сама!
 
 ### Обновление и полное удаление
 
@@ -80,7 +80,7 @@
   - **Удалить целиком** — завершает процессы, удаляет ярлыки, ветку реестра, кэш/сессии и саму папку программы без остатка.
   - **Переустановить с GitHub** — скачивает свежий релиз и выполняет чистую переустановку.
 - Поддерживаются ключи командной строки:
-  - `YummyOLED-Setup-1.1.0.exe /S "/D=C:\Path\To\YummyOLED"` — тихая установка.
+  - `YummyOLED-Setup-1.1.1.exe /S "/D=C:\Path\To\YummyOLED"` — тихая установка.
   - `Uninstall-YummyOLED.exe /S` — тихое полное удаление всех компонентов.
   - `Uninstall-YummyOLED.exe /reinstall` — запуск мастера переустановки.
 

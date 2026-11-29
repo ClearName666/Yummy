@@ -305,9 +305,22 @@ async function createMainWindow() {
   });
 
   // Inject bridge ONLY when a subframe finishes loading (no background polling timer!)
-  mainWindow.webContents.on('did-frame-finish-load', (_event, _isMainFrame, frameProcessId, frameRoutingId) => {
+  mainWindow.webContents.on('did-frame-finish-load', (_event, _isMainFrame) => {
     if (!_isMainFrame) {
       injectBridgeIntoSubframes();
+    }
+  });
+
+  // Host-level key interceptor: guarantees Escape & F11 ALWAYS work even if focus is inside a broken cross-origin iframe!
+  mainWindow.webContents.on('before-input-event', (_event, input) => {
+    if (!mainWindow || mainWindow.isDestroyed() || input.type !== 'keyDown') return;
+    if (input.key === 'Escape') {
+      if (mainWindow.isFullScreen()) {
+        mainWindow.setFullScreen(false);
+      }
+      mainWindow.webContents.send('win:escape');
+    } else if (input.key === 'F11') {
+      mainWindow.webContents.send('win:f11');
     }
   });
 
@@ -367,10 +380,7 @@ function registerIpcHandlers() {
 
   // Direct Stream, Opening/Ending Skips & GPU Info
   ipcMain.handle('stream:resolve', (_e, payload) =>
-    streamExtractor.resolveEpisodeStream({
-      ...payload,
-      liveCapturedUrl: lastCapturedStreamUrl
-    })
+    streamExtractor.resolveEpisodeStream(payload || {})
   );
   ipcMain.handle('stream:resolveSkips', (_e, payload) =>
     streamExtractor.resolveEpisodeSkips(payload)
@@ -712,8 +722,79 @@ async function runAutomatedSelfTest() {
           Boolean(document.getElementById('updateModal')) &&
           Boolean(document.getElementById('view-watched')) &&
           Boolean(document.getElementById('watchedBulkInput')) &&
+          Boolean(document.getElementById('stageEscapeToolbar')) &&
+          Boolean(document.getElementById('stageErrorOverlay')) &&
+          Boolean(document.getElementById('hudEpisodeSelect')) &&
           typeof window.yummyAPI.checkForUpdates === 'function' &&
+          typeof window.yummyAPI.onWindowEscape === 'function' &&
           typeof window.yummyAPI.importWatchedBulk === 'function';
+
+        // 6. Verify Fix #2 (Auto-Marathon keeps Custom Direct Player & HUD across Esc + manual episode switches!)
+        // and Fix #1 (Error overlay + Esc always collapses fullscreen without hanging!)
+        await window.__yummyOpenAnime(1506);
+        await new Promise((r) => setTimeout(r, 900));
+
+        // Start Auto-Marathon
+        document.getElementById('marathonFullscreenBtn').click();
+        for (let i = 0; i < 25 && document.getElementById('nativePlayerWrap').classList.contains('hidden'); i++) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        const ep1CustomActive =
+          document.body.classList.contains('stage-fullscreen') &&
+          !document.getElementById('nativePlayerWrap').classList.contains('hidden') &&
+          !document.getElementById('hudMarathonBadge').classList.contains('hidden');
+
+        // Press Esc to minimize fullscreen (like a user going to click an episode manually)
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 300));
+        const escMinimizedOk = !document.body.classList.contains('stage-fullscreen');
+        const marathonSurvivedEsc =
+          !document.getElementById('stopMarathonBtn').classList.contains('hidden') &&
+          !document.getElementById('nativePlayerWrap').classList.contains('hidden');
+
+        // Click Episode 2 tile manually -> Custom Player & HUD MUST stay active!
+        const ep2Btn = Array.from(document.querySelectorAll('#episodesGrid .ep-btn')).find(
+          (b) => b.textContent.trim() === '2'
+        );
+        if (ep2Btn) ep2Btn.click();
+        await new Promise((r) => setTimeout(r, 350));
+        for (let i = 0; i < 25 && document.getElementById('nativePlayerWrap').classList.contains('hidden'); i++) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        const ep2StayedCustom =
+          !document.getElementById('nativePlayerWrap').classList.contains('hidden') &&
+          !document.getElementById('hudMarathonBadge').classList.contains('hidden') &&
+          document.getElementById('hudEpisodeSelect').value === '2';
+
+        // Switch Episode 3 via in-HUD selector -> Custom Player & HUD MUST stay active!
+        const hudSel = document.getElementById('hudEpisodeSelect');
+        hudSel.value = '3';
+        hudSel.onchange();
+        await new Promise((r) => setTimeout(r, 350));
+        for (let i = 0; i < 25 && document.getElementById('nativePlayerWrap').classList.contains('hidden'); i++) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        const ep3StayedCustom =
+          !document.getElementById('nativePlayerWrap').classList.contains('hidden') &&
+          document.getElementById('hudEpisodeSelect').value === '3';
+
+        // Re-expand Marathon via toolbar button & verify iframe-forwarded Escape collapses immediately
+        document.getElementById('marathonFullscreenBtn').click();
+        await new Promise((r) => setTimeout(r, 250));
+        window.postMessage({ __yummyBridgeKey: 'Escape' }, '*');
+        await new Promise((r) => setTimeout(r, 250));
+        const iframeEscForwardedOk = !document.body.classList.contains('stage-fullscreen');
+
+        // Return to Home cleanly
+        document.getElementById('animeBackBtn').click();
+        await new Promise((r) => setTimeout(r, 150));
+        const marathonFixesOk =
+          ep1CustomActive &&
+          escMinimizedOk &&
+          marathonSurvivedEsc &&
+          ep2StayedCustom &&
+          ep3StayedCustom &&
+          iframeEscForwardedOk;
         return {
           bodyBg: getComputedStyle(document.body).backgroundColor,
           idleStartup,
@@ -730,6 +811,7 @@ async function runAutomatedSelfTest() {
           hasSmoothSkipOverlay,
           infiniteScrollReady,
           updaterUiReady,
+          marathonFixesOk,
           settingsHeaderAlign: hdrStyle.textAlign
         };
       })()
@@ -766,6 +848,7 @@ async function runAutomatedSelfTest() {
       uiCheck.hasSmoothSkipOverlay &&
       uiCheck.infiniteScrollReady &&
       uiCheck.updaterUiReady &&
+      uiCheck.marathonFixesOk &&
       uiCheck.settingsHeaderAlign === 'center';
 
     console.log('SELFTEST_RESULT:' + JSON.stringify(results));
