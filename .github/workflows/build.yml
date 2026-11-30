@@ -20,10 +20,20 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo Build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-rust -> target'
+
       - name: Install dependencies & stage runtime models
         run: npm ci
 
-      - name: Build Electron package & Windows Setup (.exe)
+      - name: Build Native Rust + WebView2 Package & Windows Setup (.exe)
         run: npm run dist
 
       - name: Upload Setup Installer Artifact

@@ -1,4 +1,3 @@
-const packager = require('@electron/packager');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -16,89 +15,101 @@ function copyDirRecursive(src, dest) {
   }
 }
 
-async function build() {
-  const projectRoot = path.resolve(__dirname, '..');
-  const distDir = path.join(projectRoot, 'dist');
-  const electronCache = path.join(projectRoot, '.cache', 'electron');
-  const tmpDir = path.join(projectRoot, '.cache', 'tmp-packager');
-  const stageDir = path.join(projectRoot, '.cache', 'app-stage');
-  const iconPath = path.join(projectRoot, 'assets', 'icon.ico');
+function findWebView2LoaderDll(releaseBuildDir) {
+  if (!fs.existsSync(releaseBuildDir)) return null;
+  // Layout A (Cargo 1.100+): build/webview2-com-sys/<hash>/out/x64/WebView2Loader.dll
+  const nestedPkg = path.join(releaseBuildDir, 'webview2-com-sys');
+  if (fs.existsSync(nestedPkg) && fs.statSync(nestedPkg).isDirectory()) {
+    for (const sub of fs.readdirSync(nestedPkg, { withFileTypes: true })) {
+      if (sub.isDirectory()) {
+        const cand = path.join(nestedPkg, sub.name, 'out', 'x64', 'WebView2Loader.dll');
+        if (fs.existsSync(cand)) return cand;
+      }
+    }
+  }
+  // Layout B (Cargo <=1.8x): build/webview2-com-sys-<hash>/out/x64/WebView2Loader.dll
+  for (const entry of fs.readdirSync(releaseBuildDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith('webview2-com-sys-')) {
+      const candidate = path.join(releaseBuildDir, entry.name, 'out', 'x64', 'WebView2Loader.dll');
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
 
-  fs.rmSync(stageDir, { recursive: true, force: true });
-  fs.mkdirSync(stageDir, { recursive: true });
-  fs.mkdirSync(distDir, { recursive: true });
-  fs.mkdirSync(electronCache, { recursive: true });
+function build() {
+  const projectRoot = path.resolve(__dirname, '..');
+  const rustManifest = path.join(projectRoot, 'src-rust', 'Cargo.toml');
+  const rustTargetRelease = path.join(projectRoot, 'src-rust', 'target', 'release');
+  const distAppDir = path.join(projectRoot, 'dist', 'YummyOLED-win32-x64');
+  const iconPath = path.join(projectRoot, 'assets', 'icon.ico');
+  const tmpDir = path.join(projectRoot, '.cache', 'tmp');
+
   fs.mkdirSync(tmpDir, { recursive: true });
 
-  const rootPkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf-8'));
-  const runtimePkg = {
-    name: rootPkg.name,
-    productName: rootPkg.productName,
-    version: rootPkg.version,
-    description: rootPkg.description,
-    main: rootPkg.main
-  };
-  fs.writeFileSync(path.join(stageDir, 'package.json'), JSON.stringify(runtimePkg, null, 2), 'utf-8');
-  copyDirRecursive(path.join(projectRoot, 'src'), path.join(stageDir, 'src'));
-
-  process.env.ELECTRON_CACHE = electronCache;
-
-  console.log('[1/3] Packaging Chromium Electron application into dist/YummyOLED-win32-x64...');
-  const appPaths = await packager({
-    dir: stageDir,
-    name: 'YummyOLED',
-    platform: 'win32',
-    arch: 'x64',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
-    out: distDir,
-    tmpdir: tmpDir,
-    overwrite: true,
-    asar: true,
-    prune: false,
-    win32metadata: {
-      CompanyName: 'ClearName666',
-      FileDescription: 'YummyOLED — Anime Desktop Client',
-      ProductName: 'YummyOLED',
-      OriginalFilename: 'YummyOLED.exe'
-    },
-    download: {
-      cacheRoot: electronCache
+  console.log('[1/3] Compiling native Rust + WebView2 binaries (YummyOLED.exe & YummyAnime.exe)...');
+  execFileSync('cargo', ['build', '--release', '--manifest-path', rustManifest], {
+    cwd: projectRoot,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      TEMP: tmpDir,
+      TMP: tmpDir
     }
   });
 
-  const builtAppDir = appPaths[0];
-  console.log('Packaged at:', builtAppDir);
+  const builtMainExe = path.join(rustTargetRelease, 'YummyOLED.exe');
+  const builtLauncherExe = path.join(rustTargetRelease, 'YummyAnime.exe');
+  if (!fs.existsSync(builtMainExe) || !fs.existsSync(builtLauncherExe)) {
+    throw new Error('Expected release binaries not found in src-rust/target/release');
+  }
 
-  // Bundle local AI upscaling models, HLS & FFmpeg inside dist/YummyOLED-win32-x64/models for standalone Setup deployment
-  console.log('[2/3] Bundling local models/ and icon.ico into packaged folder...');
+  console.log('[2/3] Staging clean portable/installer directory dist/YummyOLED-win32-x64...');
+  fs.rmSync(distAppDir, { recursive: true, force: true });
+  fs.mkdirSync(distAppDir, { recursive: true });
+
+  fs.copyFileSync(builtMainExe, path.join(distAppDir, 'YummyOLED.exe'));
+
+  const loaderDirect = path.join(rustTargetRelease, 'WebView2Loader.dll');
+  const loaderFromBuild = fs.existsSync(loaderDirect)
+    ? loaderDirect
+    : findWebView2LoaderDll(path.join(rustTargetRelease, 'build'));
+  if (loaderFromBuild && fs.existsSync(loaderFromBuild)) {
+    fs.copyFileSync(loaderFromBuild, path.join(distAppDir, 'WebView2Loader.dll'));
+    if (!fs.existsSync(loaderDirect)) {
+      fs.copyFileSync(loaderFromBuild, loaderDirect);
+    }
+  }
+
+  copyDirRecursive(
+    path.join(projectRoot, 'src', 'renderer'),
+    path.join(distAppDir, 'src', 'renderer')
+  );
+
   const modelsSrc = path.join(projectRoot, 'models');
   if (fs.existsSync(modelsSrc)) {
-    copyDirRecursive(modelsSrc, path.join(builtAppDir, 'models'));
+    copyDirRecursive(modelsSrc, path.join(distAppDir, 'models'));
   }
   if (fs.existsSync(iconPath)) {
-    fs.copyFileSync(iconPath, path.join(builtAppDir, 'icon.ico'));
+    fs.copyFileSync(iconPath, path.join(distAppDir, 'icon.ico'));
   }
 
-  console.log('[3/3] Compiling root launcher YummyAnime.exe...');
-  const cscCandidates = [
-    'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
-    'C:\\Windows\\Microsoft.NET\\Framework64\\v3.5\\csc.exe'
-  ];
-  const cscPath = cscCandidates.find((p) => fs.existsSync(p));
-  if (cscPath) {
-    const outExe = path.join(projectRoot, 'YummyAnime.exe');
-    const srcCs = path.join(__dirname, 'Launcher.cs');
-    const cscArgs = ['/nologo', '/platform:x64', '/target:winexe', `/out:${outExe}`, '/r:System.Windows.Forms.dll'];
-    if (fs.existsSync(iconPath)) {
-      cscArgs.push(`/win32icon:${iconPath}`);
-    }
-    cscArgs.push(srcCs);
-    execFileSync(cscPath, cscArgs, { stdio: 'inherit' });
-    console.log('Compiled root launcher:', outExe);
-  }
+  console.log('[3/3] Staging root native launcher YummyAnime.exe...');
+  const rootLauncherDest = path.join(projectRoot, 'YummyAnime.exe');
+  fs.copyFileSync(builtLauncherExe, rootLauncherDest);
+
+  const exeSizeMb = (fs.statSync(path.join(distAppDir, 'YummyOLED.exe')).size / (1024 * 1024)).toFixed(2);
+  const launcherSizeKb = (fs.statSync(rootLauncherDest).size / 1024).toFixed(0);
+  console.log(
+    `Native Rust build complete: YummyOLED.exe (${exeSizeMb} MB), YummyAnime.exe (${launcherSizeKb} KB)`
+  );
 }
 
-build().catch((err) => {
+try {
+  build();
+} catch (err) {
   console.error('Build failed:', err);
   process.exit(1);
-});
+}

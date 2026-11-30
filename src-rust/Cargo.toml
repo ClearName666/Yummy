@@ -1,0 +1,62 @@
+[package]
+name = "yummy-oled"
+version = "2.0.0"
+edition = "2021"
+description = "YummyOLED Native Desktop Anime Client (Rust + WebView2 + WebGPU Anime4K)"
+authors = ["ClearName666"]
+build = "build.rs"
+
+[lib]
+name = "yummy_oled"
+path = "src/lib.rs"
+
+[[bin]]
+name = "YummyOLED"
+path = "src/main.rs"
+
+[[bin]]
+name = "YummyAnime"
+path = "src/bin/launcher.rs"
+
+[dependencies]
+tao = "0.30"
+wry = "0.47"
+webview2-com = "0.33"
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_Graphics_Dxgi",
+  "Win32_Security",
+] }
+windows-core = "0.58"
+tokio = { version = "1", features = ["full"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1"] }
+http-body-util = "0.1"
+http = "1"
+bytes = "1"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "cookies", "gzip", "default-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+url = "2"
+percent-encoding = "2"
+base64 = "0.22"
+parking_lot = "0.12"
+rfd = "0.15"
+getrandom = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

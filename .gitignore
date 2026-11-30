@@ -1,6 +1,8 @@
 # Dependencies & caches
 node_modules/
 .cache/
+graphify-out/
+target/
 
 # Build & installer outputs (published via GitHub Releases)
 dist/

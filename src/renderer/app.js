@@ -310,7 +310,7 @@
   let lastEscHandledAt = 0;
   async function handleGlobalEscapeKey() {
     const now = performance.now();
-    if (now - lastEscHandledAt < 150) return;
+    if (now - lastEscHandledAt < 350) return;
     lastEscHandledAt = now;
 
     // 1. Close any open modal or dropdown first
@@ -358,6 +358,15 @@
       hideStageErrorOverlay();
       switchView(state.previousView || 'home');
     }
+  }
+
+  let lastF11HandledAt = 0;
+  function handleGlobalF11Key() {
+    const now = performance.now();
+    if (now - lastF11HandledAt < 150) return;
+    lastF11HandledAt = now;
+    if (state.currentView === 'anime') setStageFullscreen(!state.stageFullscreen);
+    else api.windowToggleFullscreen();
   }
 
   function clearStageErrorTimers() {
@@ -3008,10 +3017,6 @@
       }
 
       state.marathonActive = true;
-      state.session.settings = await api.updateSettings({
-        autoSkipOpening: true,
-        autoNextEpisode: true
-      });
       syncMarathonUI();
       await setStageFullscreen(true);
       if (!state.useDirectStream && state.currentVideoObj) {
@@ -3037,7 +3042,7 @@
           return;
         }
         state.aiEnabled = true;
-        state.aiPresetMode = 'recommended';
+        state.aiPresetMode = state.session?.settings?.aiPresetMode || 'recommended';
         syncAiUnderPlayerUI();
         if (!state.useDirectStream && state.currentVideoObj) {
           await loadVideoIntoStage(state.currentVideoObj, state.liveTime);
@@ -3156,15 +3161,6 @@
       },
       { passive: true }
     );
-
-    let lastF11HandledAt = 0;
-    const handleGlobalF11Key = () => {
-      const now = performance.now();
-      if (now - lastF11HandledAt < 150) return;
-      lastF11HandledAt = now;
-      if (state.currentView === 'anime') setStageFullscreen(!state.stageFullscreen);
-      else api.windowToggleFullscreen();
-    };
 
     api.onWindowEscape(() => {
       handleGlobalEscapeKey();
@@ -3496,6 +3492,12 @@
     api.onWindowState((winState) => {
       $('pinWindowBtn').classList.toggle('pinned', Boolean(winState.alwaysOnTop));
       $('winMaxBtn').textContent = winState.maximized ? '❐' : '□';
+      if (!winState.fullscreen && state.stageFullscreen) {
+        state.stageFullscreen = false;
+        document.body.classList.remove('stage-fullscreen');
+        syncMarathonUI();
+        syncStageEscapeToolbarVisibility(false);
+      }
     });
     api.onDownloadUpdate((jobs) => {
       state.downloadJobs = jobs;
@@ -3690,6 +3692,8 @@
 
     state.session = await api.getState();
     state.downloadJobs = await api.getDownloadJobs();
+    state.aiPresetMode = state.session?.settings?.aiPresetMode || 'recommended';
+    $('pinWindowBtn').classList.toggle('pinned', Boolean(state.session?.settings?.alwaysOnTop));
 
     document.querySelectorAll('.btn-icon-toggle[data-viewmode]').forEach((b) => {
       b.classList.toggle('active', b.dataset.viewmode === state.session.settings.catalogView);

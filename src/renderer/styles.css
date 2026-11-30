@@ -2496,6 +2496,7 @@ body.stage-fullscreen .player-stage {
   align-items: center;
   justify-content: center;
   z-index: 900;
+  -webkit-app-region: no-drag;
 }
 .modal-window {
   width: min(780px, 92vw);

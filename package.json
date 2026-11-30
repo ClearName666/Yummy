@@ -1,9 +1,8 @@
 {
   "name": "yummy-oled-desktop",
   "productName": "YummyOLED",
-  "version": "1.1.1",
-  "description": "Современный десктопный аниме-клиент под Windows на базе Chromium (OLED Black UI, мульти-плеер, стопка просмотра, AdBlock, скачивание сезонов и GPU-апскейл Anime4K)",
-  "main": "src/main/main.js",
+  "version": "2.0.0",
+  "description": "Нативный десктопный аниме-клиент под Windows на Rust + Chromium WebView2 (OLED Black UI, мульти-плеер, стопка просмотра, умный импорт просмотренного, AdBlock, скачивание сезонов и GPU-апскейл Anime4K)",
   "author": "ClearName666",
   "license": "MIT",
   "homepage": "https://github.com/ClearName666/Yummy#readme",
@@ -17,7 +16,8 @@
   "keywords": [
     "anime",
     "anime-player",
-    "electron",
+    "rust",
+    "webview2",
     "chromium",
     "windows",
     "oled",
@@ -28,20 +28,16 @@
   ],
   "scripts": {
     "postinstall": "node scripts/stage-models.js",
-    "start": "electron .",
-    "selftest": "electron . --selftest",
+    "start": ".\\YummyAnime.exe",
+    "selftest": "node -e \"const r=require('child_process').spawnSync('./YummyAnime.exe',['--selftest',...process.argv.slice(1)],{stdio:'inherit'});process.exit(r.status===null?1:r.status)\" --",
+    "build:exe": "node scripts/build-exe.js",
     "pack": "node scripts/build-exe.js",
     "build:installer": "node scripts/build-installer.js",
     "dist": "node scripts/build-exe.js && node scripts/build-installer.js"
   },
-  "devDependencies": {
-    "@electron/packager": "^18.3.6",
-    "electron": "^35.1.5"
-  },
   "dependencies": {
     "anime4k-webgpu": "^1.0.0",
     "ffmpeg-static": "^5.3.0",
-    "hls.js": "^1.7.4",
-    "kodikwrapper": "^3.1.0"
+    "hls.js": "^1.7.4"
   }
 }

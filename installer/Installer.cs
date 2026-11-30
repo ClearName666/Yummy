@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Modern Windows Installer for YummyOLED Anime Desktop")]
 [assembly: AssemblyCompany("ClearName666")]
 [assembly: AssemblyProduct("YummyOLED")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace YummyInstaller
 {
@@ -325,7 +325,7 @@ namespace YummyInstaller
 
             _diskSpaceLabel = new Label
             {
-                Text = "Требуется на диске: ~310 МБ",
+                Text = "Требуется на диске: ~120 МБ",
                 Font = new Font("Segoe UI", 8.8f),
                 ForeColor = Color.FromArgb(130, 136, 155),
                 AutoSize = true,
@@ -466,13 +466,13 @@ namespace YummyInstaller
                     if (di.IsReady)
                     {
                         double freeGb = di.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
-                        _diskSpaceLabel.Text = string.Format("Требуется: ~315 МБ  •  Свободно на диске {0}: {1:0.0} ГБ", root.TrimEnd('\\'), freeGb);
+                        _diskSpaceLabel.Text = string.Format("Требуется: ~120 МБ  •  Свободно на диске {0}: {1:0.0} ГБ", root.TrimEnd('\\'), freeGb);
                         return;
                     }
                 }
             }
             catch { }
-            _diskSpaceLabel.Text = "Требуется на диске: ~315 МБ";
+            _diskSpaceLabel.Text = "Требуется на диске: ~120 МБ";
         }
 
         private void SetProgress(int pct, string detail)
@@ -485,6 +485,16 @@ namespace YummyInstaller
             int clamped = Math.Max(0, Math.Min(100, pct));
             _progressFill.Width = (int)(552 * (clamped / 100.0));
             _progressDetail.Text = detail;
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_installing && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                return;
+            }
+            base.OnFormClosing(e);
         }
 
         private void OnInstallClicked(object sender, EventArgs e)
@@ -524,7 +534,7 @@ namespace YummyInstaller
             {
                 try
                 {
-                    _finalInstalledExe = Program.RunInstallation(targetDir, makeDesktop, makeStartMenu, 0, SetProgress);
+                    _finalInstalledExe = Program.RunInstallation(targetDir, makeDesktop, makeStartMenu, false, 0, SetProgress);
                     Invoke(new Action(() =>
                     {
                         _installing = false;
@@ -556,7 +566,7 @@ namespace YummyInstaller
 
     static class Program
     {
-        public const string APP_VERSION = "1.1.1";
+        public const string APP_VERSION = "2.0.0";
         private const string MAGIC_FOOTER = "YUMMYSETUP01";
         private const string UNINSTALL_REG_KEY = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\YummyOLED";
 
@@ -569,6 +579,7 @@ namespace YummyInstaller
 
             bool silent = false;
             bool isUpdate = false;
+            bool isPortable = false;
             bool relaunch = false;
             int waitPid = 0;
             string customDir = null;
@@ -583,6 +594,10 @@ namespace YummyInstaller
                 else if (string.Equals(a, "/UPDATE", StringComparison.OrdinalIgnoreCase))
                 {
                     isUpdate = true;
+                }
+                else if (string.Equals(a, "/PORTABLE", StringComparison.OrdinalIgnoreCase))
+                {
+                    isPortable = true;
                 }
                 else if (string.Equals(a, "/RELAUNCH", StringComparison.OrdinalIgnoreCase))
                 {
@@ -610,7 +625,8 @@ namespace YummyInstaller
             {
                 try
                 {
-                    string exePath = RunInstallation(defaultDir, !isUpdate, !isUpdate, waitPid, (p, m) => { });
+                    bool preservePortable = isPortable || (isUpdate && !File.Exists(Path.Combine(defaultDir, "installed-manifest.json")));
+                    string exePath = RunInstallation(defaultDir, !isUpdate && !preservePortable, !isUpdate && !preservePortable, preservePortable, waitPid, (p, m) => { });
                     if (relaunch && File.Exists(exePath))
                     {
                         Process.Start(new ProcessStartInfo
@@ -649,33 +665,82 @@ namespace YummyInstaller
             return null;
         }
 
-        public static string RunInstallation(string targetDir, bool createDesktopShortcut, bool createStartMenu, int waitPid, Action<int, string> progress)
+        public static string RunInstallation(string targetDir, bool createDesktopShortcut, bool createStartMenu, bool portableMode, int waitPid, Action<int, string> progress)
         {
             progress(3, "Подготовка к установке...");
             if (waitPid > 0)
             {
                 try
                 {
-                    Process running = Process.GetProcessById(waitPid);
-                    running.WaitForExit(10000);
+                    using (Process running = Process.GetProcessById(waitPid))
+                    {
+                        running.WaitForExit(10000);
+                    }
                 }
                 catch { }
             }
 
-            // Close any running instances in targetDir so files can be overwritten cleanly
-            foreach (Process p in Process.GetProcessesByName("YummyOLED"))
+            // Close any running instances in targetDir gracefully first, then terminate if needed
+            foreach (string procName in new[] { "YummyOLED", "YummyAnime" })
             {
-                try
+                foreach (Process p in Process.GetProcessesByName(procName))
                 {
-                    if (p.Id == Process.GetCurrentProcess().Id) continue;
-                    p.Kill();
-                    p.WaitForExit(4000);
+                    using (p)
+                    {
+                        try
+                        {
+                            if (p.Id == Process.GetCurrentProcess().Id) continue;
+                            if (p.CloseMainWindow())
+                            {
+                                p.WaitForExit(1500);
+                            }
+                            if (!p.HasExited)
+                            {
+                                p.Kill();
+                                p.WaitForExit(4000);
+                            }
+                        }
+                        catch { }
+                    }
                 }
-                catch { }
             }
             Thread.Sleep(250);
 
             Directory.CreateDirectory(targetDir);
+
+            // Clean up obsolete Electron v1.x runtime artifacts when upgrading to native Rust v2.0+
+            foreach (string oldDir in new[] { "resources", "locales" })
+            {
+                try
+                {
+                    string dp = Path.Combine(targetDir, oldDir);
+                    if (Directory.Exists(dp)) Directory.Delete(dp, true);
+                }
+                catch { }
+            }
+            foreach (string oldFile in new[] {
+                "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin",
+                "ffmpeg.dll", "libEGL.dll", "libGLESv2.dll", "vulkan-1.dll",
+                "d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll",
+                "vk_swiftshader.dll", "vk_swiftshader_icd.json",
+                "LICENSES.chromium.html", "LICENSE"
+            })
+            {
+                try
+                {
+                    string fp = Path.Combine(targetDir, oldFile);
+                    if (File.Exists(fp)) File.Delete(fp);
+                }
+                catch { }
+            }
+            try
+            {
+                foreach (string pak in Directory.GetFiles(targetDir, "*.pak"))
+                {
+                    try { File.Delete(pak); } catch { }
+                }
+            }
+            catch { }
 
             string selfPath = Application.ExecutablePath;
             long totalExtractedBytes = 0;
@@ -704,13 +769,15 @@ namespace YummyInstaller
                     int totalEntries = Math.Max(1, archive.Entries.Count);
                     int idx = 0;
 
+                    string normTargetPrefix = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
                     foreach (ZipArchiveEntry entry in archive.Entries)
                     {
                         idx++;
                         string relPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
                         string fullDest = Path.GetFullPath(Path.Combine(targetDir, relPath));
 
-                        if (!fullDest.StartsWith(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase))
+                        if (!fullDest.StartsWith(normTargetPrefix, StringComparison.OrdinalIgnoreCase))
                             continue;
 
                         if (string.IsNullOrEmpty(entry.Name))
@@ -720,7 +787,19 @@ namespace YummyInstaller
                         }
 
                         Directory.CreateDirectory(Path.GetDirectoryName(fullDest));
-                        entry.ExtractToFile(fullDest, true);
+                        for (int attempt = 0; attempt < 6; attempt++)
+                        {
+                            try
+                            {
+                                entry.ExtractToFile(fullDest, true);
+                                break;
+                            }
+                            catch
+                            {
+                                if (attempt == 5) throw;
+                                Thread.Sleep(450);
+                            }
+                        }
                         totalExtractedBytes += entry.Length;
 
                         if (idx % 4 == 0 || idx == totalEntries)
@@ -732,15 +811,18 @@ namespace YummyInstaller
                 }
             }
 
-            // Write standard installation manifest so app uses %LocalAppData%\YummyOLED for user data
-            string manifestJson = "{\n  \"installed\": true,\n  \"version\": \"" + APP_VERSION + "\",\n  \"installedAt\": \"" + DateTime.UtcNow.ToString("o") + "\"\n}\n";
-            File.WriteAllText(Path.Combine(targetDir, "installed-manifest.json"), manifestJson, Encoding.UTF8);
-
             string mainExe = Path.Combine(targetDir, "YummyOLED.exe");
             string uninstallExe = Path.Combine(targetDir, "Uninstall-YummyOLED.exe");
 
-            progress(92, "Регистрация в «Установленных приложениях» Windows...");
-            RegisterInWindowsUninstall(targetDir, mainExe, uninstallExe, totalExtractedBytes);
+            if (!portableMode)
+            {
+                // Write standard installation manifest so app uses %LocalAppData%\YummyOLED for user data
+                string manifestJson = "{\n  \"installed\": true,\n  \"version\": \"" + APP_VERSION + "\",\n  \"installedAt\": \"" + DateTime.UtcNow.ToString("o") + "\"\n}\n";
+                File.WriteAllText(Path.Combine(targetDir, "installed-manifest.json"), manifestJson, Encoding.UTF8);
+
+                progress(92, "Регистрация в «Установленных приложениях» Windows...");
+                RegisterInWindowsUninstall(targetDir, mainExe, uninstallExe, totalExtractedBytes);
+            }
 
             if (createDesktopShortcut)
             {

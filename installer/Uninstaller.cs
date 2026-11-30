@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Modern Uninstaller and Reinstaller for YummyOLED Anime Desktop")]
 [assembly: AssemblyCompany("ClearName666")]
 [assembly: AssemblyProduct("YummyOLED")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace YummyUninstaller
 {
@@ -512,16 +512,26 @@ namespace YummyUninstaller
             {
                 foreach (Process p in Process.GetProcessesByName(procName))
                 {
-                    try
+                    using (p)
                     {
-                        if (p.Id == Process.GetCurrentProcess().Id) continue;
-                        p.Kill();
-                        p.WaitForExit(4000);
+                        try
+                        {
+                            if (p.Id == Process.GetCurrentProcess().Id) continue;
+                            if (p.CloseMainWindow())
+                            {
+                                p.WaitForExit(1500);
+                            }
+                            if (!p.HasExited)
+                            {
+                                p.Kill();
+                                p.WaitForExit(4000);
+                            }
+                        }
+                        catch { }
                     }
-                    catch { }
                 }
             }
-            Thread.Sleep(350);
+            Thread.Sleep(900);
 
             progress(30, "Удаление ярлыков Рабочего стола и меню «Пуск»...");
             try
