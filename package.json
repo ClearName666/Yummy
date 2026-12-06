@@ -1,7 +1,7 @@
 {
   "name": "yummy-oled-desktop",
   "productName": "Yummy",
-  "version": "2.1.0-beta.1",
+  "version": "2.1.0-beta.2",
   "description": "Десктопный аниме-клиент для Windows на базе Rust и WebView2",
   "author": "ClearName666",
   "license": "MIT",
@@ -28,8 +28,8 @@
   ],
   "scripts": {
     "postinstall": "node scripts/stage-models.js",
-    "start": ".\\YummyAnime.exe",
-    "selftest": "node -e \"const r=require('child_process').spawnSync('./YummyAnime.exe',['--selftest',...process.argv.slice(1)],{stdio:'inherit'});process.exit(r.status===null?1:r.status)\" --",
+    "start": ".\\dist\\YummyOLED-win32-x64\\YummyOLED.exe",
+    "selftest": "node -e \"const r=require('child_process').spawnSync('./dist/YummyOLED-win32-x64/YummyOLED.exe',['--selftest',...process.argv.slice(1)],{stdio:'inherit'});process.exit(r.status===null?1:r.status)\" --",
     "build:exe": "node scripts/build-exe.js",
     "pack": "node scripts/build-exe.js",
     "build:installer": "node scripts/build-installer.js",

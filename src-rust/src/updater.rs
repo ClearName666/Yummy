@@ -8,10 +8,13 @@ use std::cmp::Ordering as CmpOrdering;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const GITHUB_OWNER: &str = "ClearName666";
 const GITHUB_REPO: &str = "Yummy";
@@ -500,19 +503,50 @@ impl UpdaterService {
         }));
 
         let pid = std::process::id();
-        let mut cmd = Command::new(&dest_exe);
-        cmd.args(["/S", "/UPDATE", "/RELAUNCH", &format!("/PID={pid}")]);
+        let mut arg_parts = vec![
+            "/S".to_string(),
+            "/UPDATE".to_string(),
+            "/RELAUNCH".to_string(),
+            format!("/PID={pid}"),
+        ];
         if !self.is_installed {
-            cmd.arg("/PORTABLE");
+            arg_parts.push("/PORTABLE".to_string());
         }
         if self.is_packaged && !self.install_dir.as_os_str().is_empty() {
-            cmd.arg(format!("/D={}", self.install_dir.display()));
+            let dir_s = self.install_dir.display().to_string();
+            if dir_s.contains(' ') {
+                arg_parts.push(format!("\"/D={dir_s}\""));
+            } else {
+                arg_parts.push(format!("/D={dir_s}"));
+            }
         }
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Не удалось запустить установщик обновления: {e}"))?;
+        let args_str = arg_parts.join(" ");
+        let work_dir = dest_exe
+            .parent()
+            .map(|p| p.as_os_str().to_os_string())
+            .unwrap_or_default();
+
+        let h_verb = HSTRING::from("open");
+        let h_file = HSTRING::from(dest_exe.as_os_str());
+        let h_args = HSTRING::from(args_str);
+        let h_dir = HSTRING::from(work_dir);
+
+        let res = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                PCWSTR(h_verb.as_ptr()),
+                PCWSTR(h_file.as_ptr()),
+                PCWSTR(h_args.as_ptr()),
+                PCWSTR(h_dir.as_ptr()),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            return Err(format!(
+                "Не удалось запустить установщик обновления (ShellExecuteW: {})",
+                res.0 as isize
+            ));
+        }
 
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(350)).await;

@@ -19,14 +19,15 @@ async function buildInstaller() {
   }
 
   const iconPath = path.join(projectRoot, 'assets', 'icon.ico');
+  const manifestPath = path.join(projectRoot, 'installer', 'app.manifest');
   const cacheDir = path.join(projectRoot, '.cache', 'installer-build');
   const releaseDir = path.join(projectRoot, 'release');
   fs.mkdirSync(cacheDir, { recursive: true });
   fs.mkdirSync(releaseDir, { recursive: true });
 
-  // 1. Compile Modern Uninstaller/Reinstaller right inside dist/YummyOLED-win32-x64/Uninstall-YummyOLED.exe
+  // 1. Compile Uninstaller/Maintenance utility inside dist/YummyOLED-win32-x64/Uninstall-YummyOLED.exe
   const uninstallerExe = path.join(builtAppDir, 'Uninstall-YummyOLED.exe');
-  console.log('[1/4] Compiling modern OLED Uninstaller/Reinstaller ->', uninstallerExe);
+  console.log('[1/3] Compiling Yummy Uninstaller ->', uninstallerExe);
   execFileSync(
     cscPath,
     [
@@ -35,6 +36,7 @@ async function buildInstaller() {
       '/target:winexe',
       `/out:${uninstallerExe}`,
       `/win32icon:${iconPath}`,
+      `/win32manifest:${manifestPath}`,
       '/r:System.Windows.Forms.dll',
       '/r:System.Drawing.dll',
       path.join(projectRoot, 'installer', 'Uninstaller.cs')
@@ -42,33 +44,10 @@ async function buildInstaller() {
     { stdio: 'inherit' }
   );
 
-  // Also copy a standalone reference copy into release/
-  fs.copyFileSync(uninstallerExe, path.join(releaseDir, 'Uninstall-YummyOLED.exe'));
-
-  // 2. Compile Modern Setup Wizard Stub
-  const setupStubExe = path.join(cacheDir, 'SetupStub.exe');
-  console.log('[2/4] Compiling modern OLED Setup Wizard Stub ->', setupStubExe);
-  execFileSync(
-    cscPath,
-    [
-      '/nologo',
-      '/platform:x64',
-      '/target:winexe',
-      `/out:${setupStubExe}`,
-      `/win32icon:${iconPath}`,
-      '/r:System.Windows.Forms.dll',
-      '/r:System.Drawing.dll',
-      '/r:System.IO.Compression.dll',
-      '/r:System.IO.Compression.FileSystem.dll',
-      path.join(projectRoot, 'installer', 'Installer.cs')
-    ],
-    { stdio: 'inherit' }
-  );
-
-  // 3. Create compressed payload.zip from dist/YummyOLED-win32-x64 using .NET ZipFile (Optimal compression)
+  // 2. Create compressed payload.zip from dist/YummyOLED-win32-x64 using .NET ZipFile (Optimal compression)
   const payloadZip = path.join(cacheDir, 'payload.zip');
   if (fs.existsSync(payloadZip)) fs.unlinkSync(payloadZip);
-  console.log('[3/4] Compressing application payload into archive (this takes ~10-20s)...');
+  console.log('[2/3] Compressing application payload into archive...');
   execFileSync(
     'powershell',
     [
@@ -79,33 +58,28 @@ async function buildInstaller() {
     { stdio: 'inherit' }
   );
 
-  // 4. Assemble single-file self-extracting Yummy-Setup-<version>.exe
+  // 3. Compile Setup executable with payload embedded as a standard .NET PE managed resource (no raw overlay)
   const outSetupExe = path.join(releaseDir, `Yummy-Setup-${version}.exe`);
-  console.log('[4/4] Assembling single-file Setup executable ->', outSetupExe);
-
-  const stubStat = fs.statSync(setupStubExe);
-  const zipStat = fs.statSync(payloadZip);
-
-  const footer = Buffer.alloc(28);
-  footer.writeBigInt64LE(BigInt(stubStat.size), 0);
-  footer.writeBigInt64LE(BigInt(zipStat.size), 8);
-  footer.write('YUMMYSETUP01', 16, 12, 'ascii');
-
-  const outStream = fs.createWriteStream(outSetupExe);
-  await new Promise((resolve, reject) => {
-    const s1 = fs.createReadStream(setupStubExe);
-    s1.on('error', reject);
-    s1.on('end', () => {
-      const s2 = fs.createReadStream(payloadZip);
-      s2.on('error', reject);
-      s2.on('end', () => {
-        outStream.write(footer);
-        outStream.end(resolve);
-      });
-      s2.pipe(outStream, { end: false });
-    });
-    s1.pipe(outStream, { end: false });
-  });
+  if (fs.existsSync(outSetupExe)) fs.unlinkSync(outSetupExe);
+  console.log('[3/3] Compiling single-file Setup PE executable ->', outSetupExe);
+  execFileSync(
+    cscPath,
+    [
+      '/nologo',
+      '/platform:x64',
+      '/target:winexe',
+      `/out:${outSetupExe}`,
+      `/win32icon:${iconPath}`,
+      `/win32manifest:${manifestPath}`,
+      `/resource:${payloadZip},Yummy.Payload.zip`,
+      '/r:System.Windows.Forms.dll',
+      '/r:System.Drawing.dll',
+      '/r:System.IO.Compression.dll',
+      '/r:System.IO.Compression.FileSystem.dll',
+      path.join(projectRoot, 'installer', 'Installer.cs')
+    ],
+    { stdio: 'inherit' }
+  );
 
   // Compute SHA256 checksum for GitHub Release integrity verification
   const hash = crypto.createHash('sha256');

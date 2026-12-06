@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Windows Installer for Yummy Anime Desktop")]
 [assembly: AssemblyCompany("ClearName666")]
 [assembly: AssemblyProduct("Yummy")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.1.0.2")]
+[assembly: AssemblyFileVersion("2.1.0.2")]
 
 namespace YummyInstaller
 {
@@ -32,64 +32,35 @@ namespace YummyInstaller
         public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
     }
 
-    /// <summary>
-    /// Seekable read-only window over the appended ZIP archive inside the single-file Setup .exe
-    /// </summary>
-    class SubReadStream : Stream
+    [ComImport]
+    [Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink
     {
-        private readonly Stream _baseStream;
-        private readonly long _startOffset;
-        private readonly long _length;
-        private long _pos;
+    }
 
-        public SubReadStream(Stream baseStream, long startOffset, long length)
-        {
-            _baseStream = baseStream;
-            _startOffset = startOffset;
-            _length = length;
-            _pos = 0;
-            _baseStream.Seek(_startOffset, SeekOrigin.Begin);
-        }
-
-        public override bool CanRead { get { return true; } }
-        public override bool CanSeek { get { return true; } }
-        public override bool CanWrite { get { return false; } }
-        public override long Length { get { return _length; } }
-
-        public override long Position
-        {
-            get { return _pos; }
-            set { Seek(value, SeekOrigin.Begin); }
-        }
-
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            long remaining = _length - _pos;
-            if (remaining <= 0) return 0;
-            if (count > remaining) count = (int)remaining;
-            _baseStream.Seek(_startOffset + _pos, SeekOrigin.Begin);
-            int read = _baseStream.Read(buffer, offset, count);
-            _pos += read;
-            return read;
-        }
-
-        public override long Seek(long offset, SeekOrigin origin)
-        {
-            long target = _pos;
-            if (origin == SeekOrigin.Begin) target = offset;
-            else if (origin == SeekOrigin.Current) target = _pos + offset;
-            else if (origin == SeekOrigin.End) target = _length + offset;
-
-            if (target < 0) target = 0;
-            if (target > _length) target = _length;
-            _pos = target;
-            _baseStream.Seek(_startOffset + _pos, SeekOrigin.Begin);
-            return _pos;
-        }
-
-        public override void Flush() { }
-        public override void SetLength(long value) { throw new NotSupportedException(); }
-        public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("000214F9-0000-0000-C000-000000000046")]
+    interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cchMaxPath, IntPtr pfd, int fFlags);
+        void GetIDList(out IntPtr ppidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cchMaxName);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cchMaxPath);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cchMaxPath);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        void GetHotkey(out short pwHotkey);
+        void SetHotkey(short wHotkey);
+        void GetShowCmd(out int piShowCmd);
+        void SetShowCmd(int iShowCmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, int dwReserved);
+        void Resolve(IntPtr hwnd, int fFlags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
     }
 
     class OledButton : Button
@@ -567,8 +538,8 @@ namespace YummyInstaller
 
     static class Program
     {
-        public const string APP_VERSION = "2.1.0-beta.1";
-        private const string MAGIC_FOOTER = "YUMMYSETUP01";
+        public const string APP_VERSION = "2.1.0-beta.2";
+        private const string PAYLOAD_RESOURCE_NAME = "Yummy.Payload.zip";
         private const string UNINSTALL_REG_KEY = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\YummyOLED";
 
         [STAThread]
@@ -743,29 +714,14 @@ namespace YummyInstaller
             }
             catch { }
 
-            string selfPath = Application.ExecutablePath;
             long totalExtractedBytes = 0;
 
-            using (FileStream fs = new FileStream(selfPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (Stream resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream(PAYLOAD_RESOURCE_NAME))
             {
-                if (fs.Length < 40)
-                    throw new Exception("Поврежден архив установщика (файл слишком мал).");
+                if (resStream == null)
+                    throw new Exception("Не найден встроенный архив установки " + PAYLOAD_RESOURCE_NAME);
 
-                fs.Seek(-28, SeekOrigin.End);
-                byte[] footer = new byte[28];
-                fs.Read(footer, 0, 28);
-
-                long zipOffset = BitConverter.ToInt64(footer, 0);
-                long zipLength = BitConverter.ToInt64(footer, 8);
-                string magic = Encoding.ASCII.GetString(footer, 16, 12);
-
-                if (magic != MAGIC_FOOTER || zipOffset <= 0 || zipLength <= 0 || zipOffset + zipLength > fs.Length - 28)
-                {
-                    throw new Exception("Не найдена сигнатура встроенного пакета YUMMYSETUP01.");
-                }
-
-                using (SubReadStream sub = new SubReadStream(fs, zipOffset, zipLength))
-                using (ZipArchive archive = new ZipArchive(sub, ZipArchiveMode.Read))
+                using (ZipArchive archive = new ZipArchive(resStream, ZipArchiveMode.Read))
                 {
                     int totalEntries = Math.Max(1, archive.Entries.Count);
                     int idx = 0;
@@ -828,22 +784,22 @@ namespace YummyInstaller
             string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             string oldDesktopLnk = Path.Combine(desktopDir, "YummyOLED.lnk");
             bool hadOldDesktop = File.Exists(oldDesktopLnk);
-            if (createDesktopShortcut || (hadOldDesktop && !portableMode))
+            string desktopLnk = Path.Combine(desktopDir, "Yummy.lnk");
+            if (createDesktopShortcut || File.Exists(desktopLnk) || (hadOldDesktop && !portableMode))
             {
                 progress(96, "Создание ярлыка на Рабочем столе...");
                 try { if (hadOldDesktop) File.Delete(oldDesktopLnk); } catch { }
-                string desktopLnk = Path.Combine(desktopDir, "Yummy.lnk");
                 CreateWindowsShortcut(desktopLnk, mainExe, targetDir, "Yummy — Anime Desktop Client", mainExe);
             }
 
             string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
             string oldSmDir = Path.Combine(programsDir, "YummyOLED");
             bool hadOldSm = Directory.Exists(oldSmDir);
-            if (createStartMenu || (hadOldSm && !portableMode))
+            string smDir = Path.Combine(programsDir, "Yummy");
+            if (createStartMenu || Directory.Exists(smDir) || (hadOldSm && !portableMode))
             {
                 progress(98, "Добавление в меню «Пуск»...");
                 try { if (hadOldSm) Directory.Delete(oldSmDir, true); } catch { }
-                string smDir = Path.Combine(programsDir, "Yummy");
                 Directory.CreateDirectory(smDir);
                 CreateWindowsShortcut(Path.Combine(smDir, "Yummy.lnk"), mainExe, targetDir, "Yummy — Anime Desktop", mainExe);
                 CreateWindowsShortcut(Path.Combine(smDir, "Удалить Yummy.lnk"), uninstallExe, targetDir, "Удаление или переустановка Yummy", uninstallExe);
@@ -878,15 +834,14 @@ namespace YummyInstaller
         {
             try
             {
-                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                object shell = Activator.CreateInstance(shellType);
-                object shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { shortcutPath });
-                Type scType = shortcut.GetType();
-                scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { targetExe });
-                scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { workingDir });
-                scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { description });
-                scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { iconLocation + ",0" });
-                scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+                IShellLinkW link = (IShellLinkW)new ShellLink();
+                link.SetPath(targetExe);
+                link.SetWorkingDirectory(workingDir);
+                link.SetDescription(description);
+                link.SetIconLocation(iconLocation, 0);
+                System.Runtime.InteropServices.ComTypes.IPersistFile persist =
+                    (System.Runtime.InteropServices.ComTypes.IPersistFile)link;
+                persist.Save(shortcutPath, false);
             }
             catch { }
         }

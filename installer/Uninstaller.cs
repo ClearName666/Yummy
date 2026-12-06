@@ -3,10 +3,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
-using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -15,8 +13,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Modern Uninstaller and Reinstaller for Yummy Anime Desktop")]
 [assembly: AssemblyCompany("ClearName666")]
 [assembly: AssemblyProduct("Yummy")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.1.0.2")]
+[assembly: AssemblyFileVersion("2.1.0.2")]
 
 namespace YummyUninstaller
 {
@@ -30,6 +28,9 @@ namespace YummyUninstaller
 
         [DllImport("user32.dll")]
         public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, int dwFlags);
     }
 
     class OledButton : Button
@@ -200,8 +201,8 @@ namespace YummyUninstaller
 
             _wipeDataCheck = new CheckBox
             {
-                Text = "Удалить все данные сессий, кэш Chromium и настройки (полная очистка целиком)",
-                Checked = true,
+                Text = "Удалить все данные сессий, кэш Chromium и настройки (полная очистка профиля)",
+                Checked = false,
                 Font = new Font("Segoe UI", 9.5f),
                 ForeColor = Color.FromArgb(230, 232, 240),
                 AutoSize = true,
@@ -336,107 +337,21 @@ namespace YummyUninstaller
 
         private void StartOnlineReinstall()
         {
-            bool wipeData = _wipeDataCheck.Checked;
             LockButtons();
-            Thread worker = new Thread(() =>
+            try
             {
-                try
+                SetProgress(60, "Открытие страницы загрузок GitHub...");
+                Process.Start(new ProcessStartInfo("https://github.com/ClearName666/Yummy/releases/latest")
                 {
-                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                    SetProgress(8, "Запрос последнего релиза из GitHub (ClearName666/Yummy)...");
-
-                    string json = "";
-                    try
-                    {
-                        HttpWebRequest listReq = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/ClearName666/Yummy/releases?per_page=5");
-                        listReq.UserAgent = "Yummy-Reinstaller/2.1";
-                        listReq.Accept = "application/vnd.github+json";
-                        using (WebResponse resp = listReq.GetResponse())
-                        using (StreamReader sr = new StreamReader(resp.GetResponseStream()))
-                        {
-                            json = sr.ReadToEnd();
-                        }
-                    }
-                    catch { }
-
-                    if (string.IsNullOrEmpty(json) || json.IndexOf("browser_download_url", StringComparison.OrdinalIgnoreCase) < 0)
-                    {
-                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/ClearName666/Yummy/releases/latest");
-                        req.UserAgent = "Yummy-Reinstaller/2.1";
-                        req.Accept = "application/vnd.github+json";
-                        using (WebResponse resp = req.GetResponse())
-                        using (StreamReader sr = new StreamReader(resp.GetResponseStream()))
-                        {
-                            json = sr.ReadToEnd();
-                        }
-                    }
-
-                    Match m = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*Setup[^\"]*\\.exe)\"", RegexOptions.IgnoreCase);
-                    if (!m.Success)
-                    {
-                        m = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"((?!.*Uninstall)[^\"]+\\.exe)\"", RegexOptions.IgnoreCase);
-                    }
-                    if (!m.Success)
-                    {
-                        throw new Exception("В последнем релизе репозитория еще нет файла Setup .exe.");
-                    }
-
-                    string downloadUrl = m.Groups[1].Value;
-                    string tempSetup = Path.Combine(Path.GetTempPath(), "Yummy-Reinstall-Setup.exe");
-
-                    SetProgress(18, "Скачивание свежего установщика Yummy...");
-                    using (WebClient wc = new WebClient())
-                    {
-                        wc.Headers.Add("User-Agent", "Yummy-Reinstaller/2.1");
-                        ManualResetEvent done = new ManualResetEvent(false);
-                        Exception dlErr = null;
-                        wc.DownloadProgressChanged += (s, ev) =>
-                        {
-                            SetProgress(18 + (int)(ev.ProgressPercentage * 0.65), "Скачивание установщика: " + ev.ProgressPercentage + "%");
-                        };
-                        wc.DownloadFileCompleted += (s, ev) =>
-                        {
-                            dlErr = ev.Error;
-                            done.Set();
-                        };
-                        wc.DownloadFileAsync(new Uri(downloadUrl), tempSetup);
-                        done.WaitOne();
-                        if (dlErr != null) throw dlErr;
-                    }
-
-                    SetProgress(86, "Очистка предыдущей версии программы...");
-                    Program.PerformUninstallEngine(_installDir, wipeData, (p, msg) => { });
-
-                    SetProgress(100, "Запуск чистой установки Yummy...");
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = tempSetup,
-                        Arguments = "\"/D=" + _installDir + "\"",
-                        UseShellExecute = true
-                    });
-
-                    Invoke(new Action(() =>
-                    {
-                        _busy = false;
-                        Close();
-                    }));
-                }
-                catch (Exception ex)
-                {
-                    Invoke(new Action(() =>
-                    {
-                        _busy = false;
-                        _uninstallBtn.Enabled = true;
-                        _reinstallBtn.Enabled = true;
-                        _cancelBtn.Enabled = true;
-                        _wipeDataCheck.Enabled = true;
-                        SetProgress(0, "Не удалось скачать переустановщик: " + ex.Message);
-                        MessageBox.Show(this, "Не удалось выполнить онлайн-переустановку:\n" + ex.Message, "Yummy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }));
-                }
-            });
-            worker.IsBackground = true;
-            worker.Start();
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Откройте в браузере:\nhttps://github.com/ClearName666/Yummy/releases/latest\n\n(" + ex.Message + ")", "Yummy", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            _busy = false;
+            Close();
         }
     }
 
@@ -452,7 +367,7 @@ namespace YummyUninstaller
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool silent = false;
-            bool relocated = false;
+            bool wipeDataSilent = false;
             bool reinstallMode = false;
             string installDir = Path.GetDirectoryName(Application.ExecutablePath);
 
@@ -463,9 +378,9 @@ namespace YummyUninstaller
                 {
                     silent = true;
                 }
-                else if (string.Equals(a, "--relocated", StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(a, "/WIPE-DATA", StringComparison.OrdinalIgnoreCase))
                 {
-                    relocated = true;
+                    wipeDataSilent = true;
                 }
                 else if (string.Equals(a, "/reinstall", StringComparison.OrdinalIgnoreCase))
                 {
@@ -477,46 +392,14 @@ namespace YummyUninstaller
                 }
             }
 
-            // Relocate uninstaller binary to %TEMP% so <InstallDir> is 100% unlocked for complete deletion!
-            if (!relocated)
-            {
-                try
-                {
-                    string tempCopy = Path.Combine(Path.GetTempPath(), "YummyOLED_Uninstall_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
-                    File.Copy(Application.ExecutablePath, tempCopy, true);
-                    string passArgs = "--relocated \"--dir=" + installDir + "\"";
-                    if (silent) passArgs += " /S";
-                    if (reinstallMode) passArgs += " /reinstall";
-
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = tempCopy,
-                        Arguments = passArgs,
-                        WorkingDirectory = Path.GetTempPath(),
-                        UseShellExecute = false
-                    });
-                    return 0;
-                }
-                catch
-                {
-                    // Continue in-place if temp copy fails
-                }
-            }
-
             if (silent)
             {
-                PerformUninstallEngine(installDir, true, (p, m) => { });
-                ScheduleSelfCleanup(installDir, relocated ? Application.ExecutablePath : null);
+                PerformUninstallEngine(installDir, wipeDataSilent, (p, m) => { });
                 return 0;
             }
 
             UninstallerForm form = new UninstallerForm(installDir, reinstallMode);
             Application.Run(form);
-
-            if (!Directory.Exists(installDir) && relocated)
-            {
-                ScheduleSelfCleanup(null, Application.ExecutablePath);
-            }
             return 0;
         }
 
@@ -594,14 +477,7 @@ namespace YummyUninstaller
             progress(88, "Удаление всех файлов программы...");
             if (!string.IsNullOrEmpty(installDir) && Directory.Exists(installDir))
             {
-                try
-                {
-                    ForceDeleteDirectory(installDir);
-                }
-                catch
-                {
-                    ScheduleSelfCleanup(installDir, null);
-                }
+                ForceDeleteDirectory(installDir);
             }
 
             progress(100, "Удаление успешно завершено!");
@@ -610,38 +486,41 @@ namespace YummyUninstaller
         private static void ForceDeleteDirectory(string targetDir)
         {
             if (string.IsNullOrEmpty(targetDir) || !Directory.Exists(targetDir)) return;
+            string selfExe = Path.GetFullPath(Application.ExecutablePath);
             foreach (string file in Directory.GetFiles(targetDir, "*", SearchOption.AllDirectories))
             {
-                try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+                try
+                {
+                    File.SetAttributes(file, FileAttributes.Normal);
+                    if (string.Equals(Path.GetFullPath(file), selfExe, StringComparison.OrdinalIgnoreCase))
+                    {
+                        NativeMethods.MoveFileExW(file, null, 0x4);
+                    }
+                    else
+                    {
+                        File.Delete(file);
+                    }
+                }
+                catch { }
             }
             foreach (string dir in Directory.GetDirectories(targetDir, "*", SearchOption.AllDirectories))
             {
-                try { File.SetAttributes(dir, FileAttributes.Normal); } catch { }
+                try
+                {
+                    File.SetAttributes(dir, FileAttributes.Normal);
+                    Directory.Delete(dir, true);
+                }
+                catch { }
             }
-            try { File.SetAttributes(targetDir, FileAttributes.Normal); } catch { }
-            Directory.Delete(targetDir, true);
-        }
-
-        public static void ScheduleSelfCleanup(string dirToRemove, string fileToRemove)
-        {
             try
             {
-                string cmds = "ping 127.0.0.1 -n 2 > nul";
-                if (!string.IsNullOrEmpty(dirToRemove))
-                    cmds += " & rmdir /s /q \"" + dirToRemove + "\"";
-                if (!string.IsNullOrEmpty(fileToRemove))
-                    cmds += " & del /f /q \"" + fileToRemove + "\"";
-
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "cmd.exe",
-                    Arguments = "/c " + cmds,
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                    CreateNoWindow = true,
-                    UseShellExecute = false
-                });
+                File.SetAttributes(targetDir, FileAttributes.Normal);
+                Directory.Delete(targetDir, true);
             }
-            catch { }
+            catch
+            {
+                NativeMethods.MoveFileExW(targetDir, null, 0x4);
+            }
         }
     }
 }

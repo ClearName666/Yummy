@@ -49,7 +49,7 @@ function build() {
 
   fs.mkdirSync(tmpDir, { recursive: true });
 
-  console.log('[1/3] Compiling native Rust + WebView2 binaries (YummyOLED.exe & YummyAnime.exe)...');
+  console.log('[1/2] Compiling native Rust + WebView2 binary (YummyOLED.exe)...');
   execFileSync('cargo', ['build', '--release', '--manifest-path', rustManifest], {
     cwd: projectRoot,
     stdio: 'inherit',
@@ -61,12 +61,11 @@ function build() {
   });
 
   const builtMainExe = path.join(rustTargetRelease, 'YummyOLED.exe');
-  const builtLauncherExe = path.join(rustTargetRelease, 'YummyAnime.exe');
-  if (!fs.existsSync(builtMainExe) || !fs.existsSync(builtLauncherExe)) {
-    throw new Error('Expected release binaries not found in src-rust/target/release');
+  if (!fs.existsSync(builtMainExe)) {
+    throw new Error('Expected release binary YummyOLED.exe not found in src-rust/target/release');
   }
 
-  console.log('[2/3] Staging clean portable/installer directory dist/YummyOLED-win32-x64...');
+  console.log('[2/2] Staging clean portable/installer directory dist/YummyOLED-win32-x64...');
   fs.rmSync(distAppDir, { recursive: true, force: true });
   fs.mkdirSync(distAppDir, { recursive: true });
 
@@ -96,15 +95,8 @@ function build() {
     fs.copyFileSync(iconPath, path.join(distAppDir, 'icon.ico'));
   }
 
-  console.log('[3/3] Staging root native launcher YummyAnime.exe...');
-  const rootLauncherDest = path.join(projectRoot, 'YummyAnime.exe');
-  fs.copyFileSync(builtLauncherExe, rootLauncherDest);
-
   const exeSizeMb = (fs.statSync(path.join(distAppDir, 'YummyOLED.exe')).size / (1024 * 1024)).toFixed(2);
-  const launcherSizeKb = (fs.statSync(rootLauncherDest).size / 1024).toFixed(0);
-  console.log(
-    `Native Rust build complete: YummyOLED.exe (${exeSizeMb} MB), YummyAnime.exe (${launcherSizeKb} KB)`
-  );
+  console.log(`Native Rust build complete: YummyOLED.exe (${exeSizeMb} MB)`);
 }
 
 try {

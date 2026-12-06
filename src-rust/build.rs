@@ -79,7 +79,7 @@ fn embed_windows_icon(out_dir: &Path, icon_path: &Path, target_env: &str) {
         .replace("\\\\?\\", "")
         .replace('\\', "/");
 
-    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "2.1.0-beta.1".to_string());
+    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "2.1.0-beta.2".to_string());
     let core_nums: Vec<u16> = pkg_ver
         .split('-')
         .next()
