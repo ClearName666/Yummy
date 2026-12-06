@@ -1,8 +1,8 @@
-/* YummyOLED Desktop Client — Smooth Renderer Controller v3
- * - True 240Hz FrameGen telemetry & integration
- * - Crisp SVG Video Controls HUD
- * - Smooth GPU-accelerated Skip Opening Transition
- * - Universal IntersectionObserver Infinite Auto-Scroll (Catalog, Home, Similar, Schedule, Search, Episodes)
+/* Yummy Desktop Client — Smooth Renderer Controller v3.1
+ * - Default Custom Direct Player (0% idle GPU when AI Upscale is OFF)
+ * - WebGPU Anime4K Upscale persistence across anime switches
+ * - Crisp SVG Video Controls HUD with reliable idle auto-hide
+ * - Smooth Skip Opening Transition & Active Stack Episode Tracker
  */
 (() => {
   const api = window.yummyAPI;
@@ -33,6 +33,7 @@
         autoSkipEnding: false,
         aiPresetMode: 'recommended',
         gpuUpscaleMode: 'anime4k-mode-a',
+        aiEnabled: false,
         lastDownloadDir: '',
         catalogView: 'grid',
         alwaysOnTop: false
@@ -116,6 +117,7 @@
     currentVideoObj: null,
     currentSkips: { opening: null, ending: null, source: 'fallback' },
     useDirectStream: false,
+    forceClassicIframe: false,
     stageFullscreen: false,
     marathonActive: false,
     hlsInstance: null,
@@ -123,6 +125,9 @@
     liveTime: 0,
     liveDuration: 0,
     pendingResumeTime: 0,
+    pendingNativeSeek: null,
+    _hudIdleTimer: null,
+    _lastEpBarSyncTs: 0,
     stageLoadedAt: 0,
     stageLoadId: 0,
     stageErrorVisible: false,
@@ -228,6 +233,65 @@
   function getRating(anime) {
     const avg = Number(anime?.rating?.average || anime?.rating || 0);
     return avg > 0 ? avg.toFixed(1) : '';
+  }
+
+  function mergeEpisodeSkips(prev, next) {
+    const p = prev || {};
+    const n = next || {};
+    const opening = n.opening || p.opening || null;
+    const ending = n.ending || p.ending || null;
+    let source = n.source || p.source || 'fallback';
+    if (p.opening && !n.opening) source = p.source || 'kodik';
+    return { opening, ending, source };
+  }
+  window.__yummyMergeSkips = mergeEpisodeSkips;
+
+  function isEpisodeDone70(epNum, savedPref, watchedSet) {
+    if (watchedSet && watchedSet.has(String(epNum))) return true;
+    const t = Number(savedPref?.times?.[epNum] || 0);
+    const d = Number(savedPref?.durations?.[epNum] || 0);
+    return d >= 120 && t / d >= 0.70;
+  }
+
+  function scheduleHudAutoHide(delayMs = 2400, forceTimerForTest = false) {
+    clearTimeout(state._hudIdleTimer);
+    state._hudIdleTimer = setTimeout(() => {
+      const wrap = $('nativePlayerWrap');
+      const v = $('nativeVideoEl');
+      if (!wrap || !v || wrap.classList.contains('hidden')) return;
+      if (!state.useDirectStream || state.stageErrorVisible) return;
+      if (!forceTimerForTest && (v.paused || v.ended)) return;
+      const activeTag = document.activeElement?.tagName;
+      if (!forceTimerForTest && activeTag === 'SELECT') {
+        scheduleHudAutoHide(1800, false);
+        return;
+      }
+      wrap.classList.add('hud-idle');
+    }, delayMs);
+  }
+
+  function revealNativeHud(autoHideDelayMs = 2400) {
+    const wrap = $('nativePlayerWrap');
+    if (wrap) wrap.classList.remove('hud-idle');
+    scheduleHudAutoHide(autoHideDelayMs, false);
+  }
+
+  window.__yummyTestHudAutoHide = async () => {
+    const wrap = $('nativePlayerWrap');
+    if (!wrap) return false;
+    wrap.classList.remove('hud-idle');
+    scheduleHudAutoHide(60, true);
+    await new Promise((r) => setTimeout(r, 140));
+    const hidOk = wrap.classList.contains('hud-idle');
+    wrap.classList.remove('hud-idle');
+    return hidOk;
+  };
+
+  function syncClassicPlayerToggleBtn() {
+    const btn = $('toggleClassicPlayerBtn');
+    if (!btn) return;
+    btn.classList.toggle('active', Boolean(state.forceClassicIframe));
+    btn.textContent = state.forceClassicIframe ? '🎬 Кастомный плеер' : '🌐 Веб-плеер';
   }
 
   /* ==================== STAGE FULLSCREEN, MARATHON & ESCAPE CONTROLLER ==================== */
@@ -336,6 +400,9 @@
       document.fullscreenElement ||
       document.body.classList.contains('stage-fullscreen')
     ) {
+      if (document.activeElement?.tagName === 'SELECT') {
+        document.activeElement.blur();
+      }
       await setStageFullscreen(false);
       showToast('↙ Полноэкранный режим свернут');
       return;
@@ -475,6 +542,9 @@
   /* ==================== PLAYER & GPU LIFECYCLE ==================== */
   function teardownPlayers() {
     state.stageLoadId++;
+    state.useDirectStream = false;
+    state.pendingNativeSeek = null;
+    clearTimeout(state._hudIdleTimer);
     clearStageErrorTimers();
     gpuEngine.stop();
     $('gpuLiveFpsBadge').classList.add('hidden');
@@ -533,8 +603,9 @@
 
     $('mainViewport').scrollTop = 0;
 
-    if (viewName === 'home' && state.stackDirty) {
-      renderStackViews();
+    if (viewName === 'home') {
+      if (state.stackDirty) renderStackViews();
+      loadStackUpdatesBanner();
     } else if (viewName === 'catalog' && state.catalogItems.length === 0) {
       loadCatalog(true);
     } else if (viewName === 'schedule' && state.scheduleAllItems.length === 0) {
@@ -900,9 +971,75 @@
       renderAnimeList($('homeNewGrid'), initialNew);
 
       renderFreshUpdates((feed.newVideos || []).slice(0, 12));
+      loadStackUpdatesBanner();
       await loadPersonalizedRecs(feed.recommends || []);
     } catch (_) {
       showToast('Ошибка загрузки ленты old.yummyani.me');
+    }
+  }
+
+  async function loadStackUpdatesBanner() {
+    const sec = $('homeStackUpdatesSection');
+    const grid = $('homeStackUpdatesGrid');
+    if (!sec || !grid) return;
+
+    const stack = state.session.activeStack || [];
+    if (!stack.length) {
+      sec.classList.add('hidden');
+      grid.innerHTML = '';
+      return;
+    }
+
+    try {
+      const items = await api.getStackUpdates();
+      // Rust may auto-archive completed released anime out of activeStack
+      state.session = await api.getState();
+      refreshSessionHeaderOnly();
+      renderStackViews();
+
+      if (!items || !items.length) {
+        sec.classList.add('hidden');
+        grid.innerHTML = '';
+        return;
+      }
+
+      sec.classList.remove('hidden');
+      grid.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      for (const u of items.slice(0, 8)) {
+        const card = document.createElement('div');
+        card.className = `stack-update-pill-card ${u.hasNewRelease ? 'has-new' : ''}`;
+        const resumeHint =
+          Number(u.targetResumeTime || 0) > 5
+            ? ` (с ${formatTime(u.targetResumeTime)})`
+            : '';
+        const newBadge = u.hasNewRelease
+          ? `<span class="stack-update-badge-new">Вышла ${escapeHtml(u.latestEpisode)} серия</span>`
+          : '';
+        card.innerHTML = `
+          ${u.poster ? `<img class="stack-update-thumb" src="${escapeHtml(u.poster)}" loading="lazy" decoding="async" alt="" />` : '<div class="stack-update-thumb"></div>'}
+          <div class="stack-update-info">
+            <div class="stack-update-title" title="${escapeHtml(u.title)}">${escapeHtml(u.title)}</div>
+            <div class="stack-update-meta">
+              ${newBadge}
+              <span>Просмотрено ${u.watchedCount} из ${u.airedCount}</span>
+            </div>
+            <button class="stack-update-cta">▶ Серия ${escapeHtml(u.targetEpisode)}${resumeHint}</button>
+          </div>
+        `;
+        card.onclick = () =>
+          openAnime(u.animeId, {
+            episode: u.targetEpisode,
+            dubbing: u.dubbing || undefined,
+            player: u.player || undefined,
+            resumeTime: Number(u.targetResumeTime || 0),
+            autoScrollPlayer: true
+          });
+        frag.appendChild(card);
+      }
+      grid.appendChild(frag);
+    } catch (_) {
+      sec.classList.add('hidden');
     }
   }
 
@@ -1277,17 +1414,18 @@
 
   /* ==================== ANIME DETAILS, SIMILAR INFINITE SCROLL & MULTI-PLAYER ==================== */
   function shouldUseDirectStream() {
-    return Boolean(state.aiEnabled || state.marathonActive);
+    return !state.forceClassicIframe;
   }
 
   async function openAnime(animeIdOrSlug, resumeOpts = null) {
     switchView('anime');
     teardownPlayers();
 
-    state.aiEnabled = false;
+    state.forceClassicIframe = false;
     state.marathonActive = false;
     hideStageErrorOverlay();
     syncMarathonUI();
+    syncClassicPlayerToggleBtn();
     syncAiUnderPlayerUI();
 
     $('animeDetailsContainer').innerHTML = `<div class="empty-box">Загрузка тайтла и плееров...</div>`;
@@ -1310,6 +1448,12 @@
 
       renderAnimeDetailHeader(anime);
       setupMultiPlayer(anime, videos, resumeOpts);
+
+      if (resumeOpts?.autoScrollPlayer) {
+        setTimeout(() => {
+          $('playerWorkbench')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
+      }
 
       if (Array.isArray(anime.viewing_order) && anime.viewing_order.length > 1) {
         renderViewingOrder(anime.viewing_order, anime.anime_id);
@@ -1534,7 +1678,7 @@
 
     dubSelect.onchange = () => {
       state.selectedDubbing = dubSelect.value;
-      refreshPlayersAndEpisodes(true);
+      refreshPlayersAndEpisodes(true, null, 'dubChange');
     };
 
     refreshPlayersAndEpisodes(false, explicitResume);
@@ -1549,7 +1693,7 @@
 
     if (savedT <= 3) return 0;
     // Never resume at the end / credits of a finished episode!
-    if (savedD >= 120 && (savedT / savedD >= 0.90 || savedD - savedT <= 30)) {
+    if (savedD >= 120 && (savedT / savedD >= 0.70 || savedD - savedT <= 30)) {
       return 0;
     }
     if (!savedD && watched.has(String(epNum)) && savedT > 1100) {
@@ -1558,8 +1702,9 @@
     return savedT;
   }
 
-  function refreshPlayersAndEpisodes(keepLiveTime = false, overrideResumeSec = null) {
+  function refreshPlayersAndEpisodes(keepLiveTime = false, overrideResumeSec = null, reason = '') {
     if (!state.currentAnime) return;
+    const prevPlayer = state.selectedPlayer;
     const videos = state.currentVideos.filter(
       (v) => (v.data?.dubbing || 'Оригинал / Не указано') === state.selectedDubbing
     );
@@ -1569,6 +1714,15 @@
       const p = v.data?.player || 'Плеер';
       if (!playerMap.has(p)) playerMap.set(p, new Set());
       playerMap.get(p).add(String(v.number || '1'));
+    }
+
+    const allPlayerMap = new Map();
+    for (const v of state.currentVideos) {
+      const p = v.data?.player || 'Плеер';
+      if (!allPlayerMap.has(p)) allPlayerMap.set(p, new Map());
+      const dub = v.data?.dubbing || 'Оригинал / Не указано';
+      if (!allPlayerMap.get(p).has(dub)) allPlayerMap.get(p).set(dub, new Set());
+      allPlayerMap.get(p).get(dub).add(String(v.number || '1'));
     }
 
     const players = Array.from(playerMap.entries()).map(([name, set]) => ({
@@ -1584,6 +1738,11 @@
         kodikMatch?.name ||
         players[0]?.name ||
         '';
+      if (reason === 'dubChange' && prevPlayer && state.selectedPlayer && state.selectedPlayer !== prevPlayer) {
+        showToast(
+          `Озвучка «${state.selectedDubbing}» доступна в «${state.selectedPlayer}» — плеер переключён`
+        );
+      }
     }
 
     const pillsWrap = $('playerPillsContainer');
@@ -1596,7 +1755,34 @@
         if (state.selectedPlayer === p.name) return;
         const carryTime = state.liveTime || 0;
         state.selectedPlayer = p.name;
-        refreshPlayersAndEpisodes(true, carryTime);
+        refreshPlayersAndEpisodes(true, carryTime, 'playerClick');
+      };
+      pillsWrap.appendChild(btn);
+    }
+
+    for (const [otherName, dubMapForPlayer] of allPlayerMap.entries()) {
+      if (playerMap.has(otherName)) continue;
+      let bestDub = '';
+      let bestEpCount = -1;
+      for (const [dubName, epSet] of dubMapForPlayer.entries()) {
+        if (epSet.size > bestEpCount) {
+          bestEpCount = epSet.size;
+          bestDub = dubName;
+        }
+      }
+      if (!bestDub) continue;
+      const btn = document.createElement('button');
+      btn.className = 'btn-obsidian other-dub-pill';
+      btn.textContent = `${otherName} (${bestEpCount})`;
+      btn.title = `В этом плеере доступна озвучка «${bestDub}» — нажмите для переключения`;
+      btn.onclick = () => {
+        const carryTime = state.liveTime || 0;
+        state.selectedPlayer = otherName;
+        state.selectedDubbing = bestDub;
+        const dubSelect = $('dubbingSelect');
+        if (dubSelect) dubSelect.value = bestDub;
+        showToast(`Плеер «${otherName}»: переключено на озвучку «${bestDub}»`);
+        refreshPlayersAndEpisodes(true, carryTime, 'playerSwitchDub');
       };
       pillsWrap.appendChild(btn);
     }
@@ -1662,18 +1848,27 @@
       for (const v of chunk) {
         const epNum = String(v.number);
         const isCurrent = epNum === String(state.selectedEpisode);
-        const isWatchedEp = watchedSet.has(epNum);
+        const isWatchedEp = isEpisodeDone70(epNum, savedPref, watchedSet);
         const isCheckedEp = checkedSet.has(epNum);
         const savedT = Number(savedPref.times?.[epNum] || 0);
         const savedD = Number(savedPref.durations?.[epNum] || v.duration || 0);
-        const pct = savedD > 0 && savedT > 0 ? Math.min(100, Math.round((savedT / savedD) * 100)) : 0;
+        const pct = isWatchedEp
+          ? 100
+          : savedT >= 3
+            ? Math.max(6, Math.min(99, Math.round((savedT / (savedD > 0 ? savedD : 1440)) * 100)))
+            : 0;
 
         const btn = document.createElement('button');
+        btn.dataset.ep = epNum;
         btn.className = `ep-btn ${isCurrent ? 'active' : ''} ${isWatchedEp ? 'watched' : isCheckedEp ? 'ep-checked' : ''}`;
-        btn.title = savedT > 0 ? `Серия ${epNum} — остановлено на ${formatTime(savedT)}` : `Серия ${epNum}`;
+        btn.title = isWatchedEp
+          ? `Серия ${epNum} — просмотрена`
+          : savedT > 0
+            ? `Серия ${epNum} — остановлено на ${formatTime(savedT)}`
+            : `Серия ${epNum}`;
         btn.innerHTML = `
           ${escapeHtml(epNum)}
-          ${pct > 0 ? `<div class="ep-progress-bar"><span style="width:${pct}%"></span></div>` : ''}
+          ${pct > 0 ? `<div class="ep-progress-bar ${isWatchedEp ? 'ep-bar-done' : ''}"><span style="width:${pct}%"></span></div>` : ''}
         `;
         btn.onclick = () => switchToEpisodeNumber(epNum, false, true);
         frag.appendChild(btn);
@@ -1859,63 +2054,129 @@
     }
   }
 
+  function syncLiveEpisodeButtonBar() {
+    const grid = $('episodesGrid');
+    if (!grid || !state.currentAnime) return;
+    const ep = String(state.selectedEpisode);
+    const btn = Array.from(grid.querySelectorAll('.ep-btn')).find((b) => b.dataset.ep === ep);
+    if (!btn) return;
+    const denom = state.liveDuration > 0 ? state.liveDuration : 1440;
+    const isDone =
+      (state.session.watchedEpisodes?.[String(state.currentAnime.anime_id)] || []).includes(ep) ||
+      (denom >= 120 && state.liveTime / denom >= 0.70);
+    const pct = isDone
+      ? 100
+      : state.liveTime >= 3
+        ? Math.max(6, Math.min(99, Math.round((state.liveTime / denom) * 100)))
+        : 0;
+    if (pct <= 0) return;
+
+    let bar = btn.querySelector('.ep-progress-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'ep-progress-bar';
+      bar.innerHTML = '<span style="width:0%"></span>';
+      btn.appendChild(bar);
+    }
+    bar.classList.toggle('ep-bar-done', isDone);
+    const fill = bar.querySelector('span');
+    if (fill) fill.style.width = `${pct}%`;
+    if (isDone) btn.classList.add('watched');
+  }
+
   async function triggerSkipOpening(isAuto = false) {
+    state.expectedZeroStart = false;
     const op = state.currentSkips?.opening;
-    if (op && op.end > op.start) {
+    const v = $('nativeVideoEl');
+    const curNow = state.useDirectStream
+      ? Number(v?.currentTime || state.liveTime || 0)
+      : Number(state.liveTime || 0);
+
+    if (op && op.end > Math.max(op.start + 3, curNow + 2)) {
       playSmoothSkipOpeningAnimation(
         `${isAuto ? 'Автопропуск' : 'Переход'} • ${formatTime(op.start)} → ${formatTime(op.end)}`
       );
-      // Slight 90ms lead-in so silk veil masks keyframe jump smoothly
-      await new Promise((r) => setTimeout(r, 90));
+      await new Promise((r) => setTimeout(r, 80));
       await seekPlayerTo(op.end);
       return;
     }
 
     if (!isAuto) {
       if (state.useDirectStream) {
-        const v = $('nativeVideoEl');
-        const cur = Number(v.currentTime) || state.liveTime || 0;
-        const target = cur + 85;
-        playSmoothSkipOpeningAnimation(`${formatTime(cur)} → ${formatTime(target)} (+1:25)`);
-        await new Promise((r) => setTimeout(r, 90));
+        const dur = Number(v?.duration || state.liveDuration || 0);
+        const target = dur > 10 ? Math.min(curNow + 85, Math.max(0, dur - 2)) : curNow + 85;
+        playSmoothSkipOpeningAnimation(`${formatTime(curNow)} → ${formatTime(target)} (+1:25)`);
+        await new Promise((r) => setTimeout(r, 80));
         await seekPlayerTo(target);
       } else {
+        const targetAbs = curNow > 2 ? curNow + 85 : null;
         playSmoothSkipOpeningAnimation('Перемотка заставки +1:25');
-        await new Promise((r) => setTimeout(r, 90));
-        const res = await api.playerCommand({ cmd: 'seek', deltaSeconds: 85 });
-        const newT = res?.currentTime ?? state.liveTime + 85;
-        state.liveTime = newT;
+        await new Promise((r) => setTimeout(r, 80));
+        const res = await api.playerCommand(
+          targetAbs ? { cmd: 'seek', seconds: Math.floor(targetAbs) } : { cmd: 'seek', deltaSeconds: 85 }
+        );
+        const nextSec = Math.floor(res?.currentTime ?? (curNow + 85));
+        if (!res?.ok) {
+          const iframe = $('animePlayerIframe');
+          if (iframe && iframe.contentWindow) {
+            try {
+              iframe.contentWindow.postMessage(
+                JSON.stringify({ key: 'kodik_player_api', value: { method: 'seek', seconds: nextSec } }),
+                '*'
+              );
+              iframe.contentWindow.postMessage(JSON.stringify({ api: 'seek', set: nextSec }), '*');
+            } catch (_) {}
+          }
+        }
+        state.liveTime = nextSec;
         updateSessionBarText();
       }
     }
   }
 
   async function seekPlayerTo(seconds) {
-    const sec = Math.max(0, Math.floor(Number(seconds) || 0));
-    state.liveTime = sec;
-    updateSessionBarText();
+    state.expectedZeroStart = false;
+    let sec = Math.max(0, Math.floor(Number(seconds) || 0));
 
     if (state.useDirectStream) {
       const v = $('nativeVideoEl');
       if (v) {
-        try {
-          v.currentTime = sec;
-          v.play().catch(() => {});
-        } catch (_) {}
+        if (v.duration && Number.isFinite(v.duration) && v.duration > 4) {
+          sec = Math.min(sec, Math.max(0, Math.floor(v.duration) - 2));
+        }
+        state.liveTime = sec;
+        updateSessionBarText();
+        updateNativeHudProgress();
+        if (v.readyState >= 1) {
+          state.pendingNativeSeek = null;
+          try {
+            v.currentTime = sec;
+            if (state.hlsInstance && typeof state.hlsInstance.startLoad === 'function') {
+              state.hlsInstance.startLoad(sec);
+            }
+            v.play().catch(() => {});
+          } catch (_) {}
+        } else {
+          state.pendingNativeSeek = sec;
+        }
       }
       return;
     }
 
-    await api.playerCommand({ cmd: 'seek', seconds: sec });
-    const iframe = $('animePlayerIframe');
-    if (iframe && iframe.contentWindow) {
-      try {
-        iframe.contentWindow.postMessage(
-          JSON.stringify({ key: 'kodik_player_api', value: { method: 'seek', seconds: sec } }),
-          '*'
-        );
-        iframe.contentWindow.postMessage(JSON.stringify({ api: 'seek', set: sec }), '*');
-      } catch (_) {}
+    state.liveTime = sec;
+    updateSessionBarText();
+    const ack = await api.playerCommand({ cmd: 'seek', seconds: sec });
+    if (!ack?.ok) {
+      const iframe = $('animePlayerIframe');
+      if (iframe && iframe.contentWindow) {
+        try {
+          iframe.contentWindow.postMessage(
+            JSON.stringify({ key: 'kodik_player_api', value: { method: 'seek', seconds: sec } }),
+            '*'
+          );
+          iframe.contentWindow.postMessage(JSON.stringify({ api: 'seek', set: sec }), '*');
+        } catch (_) {}
+      }
     }
   }
 
@@ -1925,6 +2186,11 @@
 
     updateSessionBarText();
     updateNativeHudProgress();
+    const nowTs = performance.now();
+    if (nowTs - (state._lastEpBarSyncTs || 0) > 2000) {
+      state._lastEpBarSyncTs = nowTs;
+      syncLiveEpisodeButtonBar();
+    }
     persistCurrentPlayback(true);
 
     const op = state.currentSkips?.opening;
@@ -1979,7 +2245,7 @@
 
     const rawDur = Number(videoObj?.duration || 0);
     let safeStart = Math.max(0, Math.floor(Number(resumeSec) || 0));
-    if (rawDur >= 120 && (safeStart / rawDur >= 0.90 || rawDur - safeStart <= 30)) {
+    if (rawDur >= 120 && (safeStart / rawDur >= 0.70 || rawDur - safeStart <= 30)) {
       safeStart = 0;
     }
 
@@ -1987,6 +2253,7 @@
     state.liveTime = safeStart;
     state.liveDuration = rawDur;
     state.pendingResumeTime = safeStart > 3 ? safeStart : 0;
+    state.pendingNativeSeek = null;
     state.expectedZeroStart = safeStart <= 3;
     state.autoSkippedThisEp = false;
     state.autoAdvancingLock = false;
@@ -2022,7 +2289,7 @@
         })
         .then((skips) => {
           if (state.stageLoadId === myLoadId && state.currentVideoObj === videoObj && skips) {
-            state.currentSkips = skips;
+            state.currentSkips = mergeEpisodeSkips(state.currentSkips, skips);
             updateSkipButtonsUI();
           }
         })
@@ -2044,12 +2311,10 @@
         await persistCurrentPlayback(false);
         return;
       }
-      if (state.aiEnabled && !state.marathonActive) {
-        state.aiEnabled = false;
-        syncAiUnderPlayerUI();
-      }
-      // Keep marathonActive = true so subsequent episodes continue using the Custom Direct Player!
-      showToast('Прямой поток недоступен для этой серии — открыт резервный плеер');
+      // Keep state.aiEnabled and state.marathonActive intact so subsequent episodes keep user preference!
+      gpuEngine.stop();
+      const playerLabel = videoObj.data?.player || 'выбранный плеер';
+      showToast(`Для «${playerLabel}» открыт встроенный веб-плеер`);
     }
 
     if (state.stageLoadId !== myLoadId) return;
@@ -2080,9 +2345,33 @@
       if (state.stageLoadId !== myLoadId) return;
       if (target > 3) {
         setTimeout(() => {
-          if (state.stageLoadId === myLoadId) seekPlayerTo(target);
+          if (state.stageLoadId === myLoadId) {
+            state.pendingResumeTime = 0;
+            seekPlayerTo(target);
+          }
         }, 1200);
       }
+    };
+  }
+
+  function populateHudQualitySelect(streamInfo) {
+    const qSelect = $('hudQualitySelect');
+    if (!qSelect) return;
+    qSelect.innerHTML = '';
+    const qEntries = Object.entries(streamInfo?.qualities || {}).sort(
+      (a, b) => (parseInt(b[0], 10) || 0) - (parseInt(a[0], 10) || 0)
+    );
+    for (const [qLabel, qUrl] of qEntries) {
+      const opt = document.createElement('option');
+      opt.value = qUrl;
+      opt.textContent = qLabel === 'auto' ? 'Авто HD' : `${qLabel}p`;
+      if (qUrl === (streamInfo?.chosenUrl || streamInfo?.bestUrl)) opt.selected = true;
+      qSelect.appendChild(opt);
+    }
+    qSelect.onchange = () => {
+      const carry = $('nativeVideoEl').currentTime || state.liveTime || 0;
+      qSelect.blur();
+      attachStreamUrlToNativeVideo(qSelect.value, carry, state.stageLoadId);
     };
   }
 
@@ -2094,7 +2383,6 @@
     syncStageEscapeToolbarVisibility(true);
 
     try {
-      await gpuEngine.ensureHlsLoaded();
       const streamInfo = await api.resolveStream({
         videoObj,
         allVideos: state.currentVideos,
@@ -2112,31 +2400,16 @@
         );
       }
 
-      if (streamInfo.skips?.opening && !state.currentSkips?.opening) {
-        state.currentSkips = { ...state.currentSkips, ...streamInfo.skips };
+      if (streamInfo.skips) {
+        state.currentSkips = mergeEpisodeSkips(state.currentSkips, streamInfo.skips);
         updateSkipButtonsUI();
       }
 
-      const qSelect = $('hudQualitySelect');
-      qSelect.innerHTML = '';
-      const qEntries = Object.entries(streamInfo.qualities || {}).sort(
-        (a, b) => (parseInt(b[0], 10) || 0) - (parseInt(a[0], 10) || 0)
-      );
-      for (const [qLabel, qUrl] of qEntries) {
-        const opt = document.createElement('option');
-        opt.value = qUrl;
-        opt.textContent = qLabel === 'auto' ? 'Авто HD' : `${qLabel}p`;
-        if (qUrl === (streamInfo.chosenUrl || streamInfo.bestUrl)) opt.selected = true;
-        qSelect.appendChild(opt);
-      }
-      qSelect.onchange = () => {
-        const carry = $('nativeVideoEl').currentTime || state.liveTime || 0;
-        qSelect.blur();
-        attachStreamUrlToNativeVideo(qSelect.value, carry, state.stageLoadId);
-      };
+      populateHudQualitySelect(streamInfo);
 
       $('playerPlaceholder').classList.add('hidden');
-      $('nativePlayerWrap').classList.remove('hidden', 'hud-idle');
+      $('nativePlayerWrap').classList.remove('hidden');
+      revealNativeHud(2400);
       syncMarathonUI();
       syncStageEscapeToolbarVisibility();
 
@@ -2180,6 +2453,11 @@
         if (state.stageLoadId !== activeLoadId) return;
         if (backupStream && backupStream.bestUrl && !state.triedStreamUrls.has(backupStream.bestUrl)) {
           state.currentStreamInfo = backupStream;
+          if (backupStream.skips) {
+            state.currentSkips = mergeEpisodeSkips(state.currentSkips, backupStream.skips);
+            updateSkipButtonsUI();
+          }
+          populateHudQualitySelect(backupStream);
           showToast('⚡ Переключено на резервный сервер видеопотока');
           await attachStreamUrlToNativeVideo(backupStream.chosenUrl || backupStream.bestUrl, startSec, activeLoadId);
           return;
@@ -2231,7 +2509,16 @@
       if (state.stageLoadId !== expectedLoadId) return;
       markBooted();
       try {
-        if (cleanStart > 3 && (!video.duration || cleanStart < video.duration - 15)) {
+        if (state.pendingNativeSeek !== null) {
+          if (video.readyState >= 1) {
+            const ps = state.pendingNativeSeek;
+            state.pendingNativeSeek = null;
+            video.currentTime = ps;
+            if (state.hlsInstance && typeof state.hlsInstance.startLoad === 'function') {
+              state.hlsInstance.startLoad(ps);
+            }
+          }
+        } else if (cleanStart > 3 && (!video.duration || cleanStart < video.duration - 15)) {
           video.currentTime = cleanStart;
         } else {
           video.currentTime = 0;
@@ -2239,12 +2526,21 @@
       } catch (_) {}
       video.play().catch(() => {});
       updateNativeHudProgress();
+      revealNativeHud(2400);
       refreshActiveGpuPipeline();
     };
 
+    if (streamUrl.includes('.m3u8')) {
+      await gpuEngine.ensureHlsLoaded();
+      if (state.stageLoadId !== expectedLoadId) return;
+    }
+
     if (streamUrl.includes('.m3u8') && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
-        maxBufferLength: 45,
+        maxBufferLength: 18,
+        maxMaxBufferLength: 36,
+        maxBufferSize: 24 * 1024 * 1024,
+        backBufferLength: 12,
         enableWorker: true,
         startPosition: cleanStart > 3 ? cleanStart : 0
       });
@@ -2309,6 +2605,7 @@
     if (!supported) {
       showToast('WebGPU недоступен на этой видеокарте');
       state.aiEnabled = false;
+      api.updateSettings({ aiEnabled: false }).catch(() => {});
       syncAiUnderPlayerUI();
       return;
     }
@@ -2425,7 +2722,8 @@
     refreshSessionHeaderOnly();
     if (!wasWatchedBefore && isWatched(state.currentAnime.anime_id)) {
       renderAnimeDetailHeader(state.currentAnime);
-      showToast(`🎉 Все серии просмотрены — «${state.currentAnime.title}» в разделе «Просмотренные»!`);
+      renderStackViews();
+      showToast(`🎉 Все серии просмотрены — «${state.currentAnime.title}» убрано из стопки в «Просмотренные»!`);
     }
   }
 
@@ -2859,7 +3157,7 @@
   async function requestDesktopShortcut() {
     const allowed = await askConfirmation(
       'Создать ярлык на Рабочем столе?',
-      'Вывод ярлыка «YummyOLED Anime.lnk» выполняется на Рабочий стол Windows (вне папки проекта). Разрешить создание ярлыка?'
+      'Вывод ярлыка «Yummy.lnk» выполняется на Рабочий стол Windows (вне папки проекта). Разрешить создание ярлыка?'
     );
     if (!allowed) return;
     const res = await api.createDesktopShortcut();
@@ -2913,6 +3211,22 @@
     $('refreshRecsBtn').onclick = () => {
       loadPersonalizedRecs();
       showToast('Подборка рекомендаций обновлена');
+    };
+    $('refreshStackUpdatesBtn').onclick = () => {
+      loadStackUpdatesBanner();
+      showToast('Проверка новых серий в стопке...');
+    };
+    $('toggleClassicPlayerBtn').onclick = async () => {
+      state.forceClassicIframe = !state.forceClassicIframe;
+      syncClassicPlayerToggleBtn();
+      if (state.currentVideoObj) {
+        await loadVideoIntoStage(state.currentVideoObj, state.liveTime);
+      }
+      showToast(
+        state.forceClassicIframe
+          ? 'Включён классический веб-плеер (iframe)'
+          : 'Включён встроенный кастомный плеер'
+      );
     };
 
     $('navRandomBtn').onclick = async () => {
@@ -2996,7 +3310,7 @@
     const turnOffMarathon = async () => {
       state.marathonActive = false;
       syncMarathonUI();
-      if (!state.aiEnabled && state.currentVideoObj) {
+      if (!state.useDirectStream && !state.forceClassicIframe && state.currentVideoObj) {
         await loadVideoIntoStage(state.currentVideoObj, state.liveTime);
       }
       showToast('Режим Авто-марафона отключен');
@@ -3017,6 +3331,8 @@
       }
 
       state.marathonActive = true;
+      state.forceClassicIframe = false;
+      syncClassicPlayerToggleBtn();
       syncMarathonUI();
       await setStageFullscreen(true);
       if (!state.useDirectStream && state.currentVideoObj) {
@@ -3031,7 +3347,7 @@
       await turnOffMarathon();
     };
 
-    // Smart Under-Player AI Toggle
+    // Smart Under-Player AI Toggle (persisted across anime switches!)
     $('aiMasterToggle').onchange = async (e) => {
       const turnOn = e.target.checked;
       if (turnOn) {
@@ -3043,8 +3359,9 @@
         }
         state.aiEnabled = true;
         state.aiPresetMode = state.session?.settings?.aiPresetMode || 'recommended';
+        state.session.settings = await api.updateSettings({ aiEnabled: true });
         syncAiUnderPlayerUI();
-        if (!state.useDirectStream && state.currentVideoObj) {
+        if (!state.useDirectStream && !state.forceClassicIframe && state.currentVideoObj) {
           await loadVideoIntoStage(state.currentVideoObj, state.liveTime);
         } else {
           await refreshActiveGpuPipeline();
@@ -3052,12 +3369,9 @@
       } else {
         state.aiEnabled = false;
         gpuEngine.stop();
+        state.session.settings = await api.updateSettings({ aiEnabled: false });
         syncAiUnderPlayerUI();
-        if (state.currentVideoObj && !state.marathonActive) {
-          await loadVideoIntoStage(state.currentVideoObj, state.liveTime);
-        } else {
-          await refreshActiveGpuPipeline();
-        }
+        await refreshActiveGpuPipeline();
       }
     };
 
@@ -3092,14 +3406,42 @@
       if (!state.useDirectStream) return;
       handlePlaybackTick(v.duration || state.liveTime, v.duration || state.liveDuration, true);
     });
-    v.addEventListener('play', updateNativeHudProgress);
-    v.addEventListener('pause', updateNativeHudProgress);
+    v.addEventListener('play', () => {
+      updateNativeHudProgress();
+      revealNativeHud(2400);
+    });
+    v.addEventListener('playing', () => {
+      updateNativeHudProgress();
+      revealNativeHud(2400);
+    });
+    v.addEventListener('pause', () => {
+      clearTimeout(state._hudIdleTimer);
+      $('nativePlayerWrap')?.classList.remove('hud-idle');
+      updateNativeHudProgress();
+    });
+    v.addEventListener('canplay', () => {
+      if (state.pendingNativeSeek !== null && state.useDirectStream) {
+        const target = state.pendingNativeSeek;
+        state.pendingNativeSeek = null;
+        try {
+          v.currentTime = target;
+          if (state.hlsInstance && typeof state.hlsInstance.startLoad === 'function') {
+            state.hlsInstance.startLoad(target);
+          }
+        } catch (_) {}
+      }
+    });
 
     const toggleNativePlay = () => {
       if (!state.useDirectStream) return;
-      $('nativePlayerWrap')?.classList.remove('hud-idle');
-      if (v.paused) v.play().catch(() => {});
-      else v.pause();
+      if (v.paused) {
+        v.play().catch(() => {});
+        revealNativeHud(2400);
+      } else {
+        v.pause();
+        clearTimeout(state._hudIdleTimer);
+        $('nativePlayerWrap')?.classList.remove('hud-idle');
+      }
     };
     $('hudPlayBtn').onclick = toggleNativePlay;
     $('hudCenterPauseBtn').onclick = (e) => {
@@ -3145,19 +3487,23 @@
       if (dur > 0) seekPlayerTo(ratio * dur);
     });
 
-    let hudTimer = null;
     let lastMouseMoveTs = 0;
-    $('nativePlayerWrap').addEventListener(
+    const playerWrap = $('nativePlayerWrap');
+    playerWrap.addEventListener(
       'mousemove',
       () => {
         const now = performance.now();
-        if (now - lastMouseMoveTs < 220) return;
+        if (now - lastMouseMoveTs < 180) return;
         lastMouseMoveTs = now;
-        $('nativePlayerWrap').classList.remove('hud-idle');
-        clearTimeout(hudTimer);
-        hudTimer = setTimeout(() => {
-          if (!v.paused) $('nativePlayerWrap').classList.add('hud-idle');
-        }, 2600);
+        revealNativeHud(2400);
+      },
+      { passive: true }
+    );
+    playerWrap.addEventListener('mousedown', () => revealNativeHud(2400), { passive: true });
+    playerWrap.addEventListener(
+      'mouseleave',
+      () => {
+        scheduleHudAutoHide(650, false);
       },
       { passive: true }
     );
@@ -3495,6 +3841,8 @@
       if (!winState.fullscreen && state.stageFullscreen) {
         state.stageFullscreen = false;
         document.body.classList.remove('stage-fullscreen');
+        $('hudFsEnterSvg')?.classList.remove('hidden');
+        $('hudFsExitSvg')?.classList.add('hidden');
         syncMarathonUI();
         syncStageEscapeToolbarVisibility(false);
       }
@@ -3607,7 +3955,7 @@
         $('navUpdateLabel').textContent = `v${info.latestVersion}`;
         $('updateNotesText').textContent =
           info.releaseNotes ||
-          `Доступен новый выпуск YummyOLED v${info.latestVersion}. Нажмите «Обновить и перезапустить», чтобы программа автоматически скачала обновление и перезапустилась.`;
+          `Доступна новая версия Yummy v${info.latestVersion}. Нажмите «Обновить и перезапустить», чтобы программа автоматически скачала обновление и перезапустилась.`;
         applyBtn.classList.remove('hidden');
       } else {
         navBtn.classList.remove('update-available');
@@ -3678,7 +4026,7 @@
         syncUpdateUI(info);
         if (info && info.updateAvailable) {
           showToast(
-            `🚀 Доступно обновление YummyOLED v${info.latestVersion}! Нажмите кнопку сбоку для установки.`
+            `🚀 Доступно обновление Yummy v${info.latestVersion}! Нажмите кнопку сбоку для установки.`
           );
         }
       } catch (_) {}
@@ -3693,6 +4041,7 @@
     state.session = await api.getState();
     state.downloadJobs = await api.getDownloadJobs();
     state.aiPresetMode = state.session?.settings?.aiPresetMode || 'recommended';
+    state.aiEnabled = Boolean(state.session?.settings?.aiEnabled);
     $('pinWindowBtn').classList.toggle('pinned', Boolean(state.session?.settings?.alwaysOnTop));
 
     document.querySelectorAll('.btn-icon-toggle[data-viewmode]').forEach((b) => {

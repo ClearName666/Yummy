@@ -1,8 +1,8 @@
 {
   "name": "yummy-oled-desktop",
-  "productName": "YummyOLED",
-  "version": "2.0.0",
-  "description": "Нативный десктопный аниме-клиент под Windows на Rust + Chromium WebView2 (OLED Black UI, мульти-плеер, стопка просмотра, умный импорт просмотренного, AdBlock, скачивание сезонов и GPU-апскейл Anime4K)",
+  "productName": "Yummy",
+  "version": "2.1.0-beta.1",
+  "description": "Десктопный аниме-клиент для Windows на базе Rust и WebView2",
   "author": "ClearName666",
   "license": "MIT",
   "homepage": "https://github.com/ClearName666/Yummy#readme",

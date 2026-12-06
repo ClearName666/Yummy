@@ -12,6 +12,7 @@ use std::time::Duration;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::windows::WindowExtWindows;
 use tao::window::{Fullscreen, ResizeDirection, WindowBuilder};
 use tokio::sync::{oneshot, Notify};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -31,7 +32,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IsIconic, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, MB_OK,
     SW_RESTORE,
 };
-use wry::{WebContext, WebViewBuilder, WebViewExtWindows};
+use wry::{
+    MemoryUsageLevel, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
+};
 
 use yummy_oled::adblock::{
     compute_spoofed_headers, is_trusted_local_origin, should_block_request,
@@ -174,15 +177,19 @@ fn acquire_single_instance_mutex(data_root: &Path) -> Option<windows::Win32::Fou
         let handle = CreateMutexW(None, false, PCWSTR(h_name.as_ptr())).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(handle);
-            if let Ok(existing_hwnd) =
-                FindWindowW(PCWSTR::null(), w!("YummyOLED — Anime Desktop"))
-            {
-                if !existing_hwnd.0.is_null() {
-                    if IsIconic(existing_hwnd).as_bool() {
-                        let _ = ShowWindow(existing_hwnd, SW_RESTORE);
-                    }
-                    let _ = SetForegroundWindow(existing_hwnd);
+            let existing = FindWindowW(PCWSTR::null(), w!("Yummy — Anime Desktop"))
+                .ok()
+                .filter(|h| !h.0.is_null())
+                .or_else(|| {
+                    FindWindowW(PCWSTR::null(), w!("YummyOLED — Anime Desktop"))
+                        .ok()
+                        .filter(|h| !h.0.is_null())
+                });
+            if let Some(existing_hwnd) = existing {
+                if IsIconic(existing_hwnd).as_bool() {
+                    let _ = ShowWindow(existing_hwnd, SW_RESTORE);
                 }
+                let _ = SetForegroundWindow(existing_hwnd);
             }
             return None;
         }
@@ -261,7 +268,7 @@ fn main() {
                 eprintln!("SELFTEST_ERROR: {err}");
                 std::process::exit(2);
             }
-            show_error_dialog("YummyOLED — Ошибка запуска", &err);
+            show_error_dialog("Yummy — Ошибка запуска", &err);
             std::process::exit(1);
         }
     };
@@ -344,7 +351,7 @@ fn main() {
     let mut always_on_top_state = saved_settings.always_on_top;
 
     let window = WindowBuilder::new()
-        .with_title("YummyOLED — Anime Desktop")
+        .with_title("Yummy — Anime Desktop")
         .with_inner_size(LogicalSize::new(1480.0, 930.0))
         .with_min_inner_size(LogicalSize::new(1024.0, 680.0))
         .with_decorations(false)
@@ -353,6 +360,7 @@ fn main() {
         .with_window_icon(win_os::load_tao_window_icon(&paths.icon_path))
         .build(&event_loop)
         .expect("Failed to create Win32 window");
+    win_os::init_pure_black_window_chrome(window.hwnd());
 
     let mut web_context = WebContext::new(Some(paths.data_root.join("webview2_profile")));
     let init_script = build_dual_context_init_script(&ipc_token, server_handle.port);
@@ -366,6 +374,15 @@ fn main() {
         .with_background_color((0, 0, 0, 255))
         .with_autoplay(true)
         .with_clipboard(true)
+        .with_browser_extensions_enabled(false)
+        .with_additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,TranslateUI \
+             --autoplay-policy=no-user-gesture-required \
+             --disable-background-networking \
+             --disable-component-update \
+             --disable-extensions \
+             --renderer-process-limit=2",
+        )
         .with_initialization_script_for_main_only(&init_script, false)
         .with_new_window_req_handler(move |popup_url| {
             let count = svc_popup.session.increment_blocked_ads(1);
@@ -423,7 +440,7 @@ fn main() {
                 std::process::exit(2);
             }
             show_error_dialog(
-                "YummyOLED — Требуется Microsoft Edge WebView2",
+                "Yummy — Требуется Microsoft Edge WebView2",
                 &format!(
                     "Не удалось инициализировать системный движок Chromium WebView2 ({err}).\n\n\
                      Установите или обновите Microsoft Edge WebView2 Runtime с официального сайта Microsoft:\n\
@@ -436,6 +453,13 @@ fn main() {
 
     let _ = webview.set_theme(wry::Theme::Dark);
     install_webview2_com_hooks(&webview, &services, is_selftest);
+    win_os::sync_fullscreen_chrome_and_webview_bounds(
+        window.hwnd(),
+        false,
+        window.is_maximized(),
+        &webview.controller(),
+        false,
+    );
 
     let app_url = format!("http://127.0.0.1:{}/index.html", server_handle.port);
     let _ = webview.load_url(&app_url);
@@ -471,6 +495,23 @@ fn main() {
         let _ = wv.evaluate_script(&format!("window.__yummyEmit && window.__yummyEmit('win:state', {payload});"));
     };
 
+    let mut was_maximized_before_fs = false;
+    let mut transitioning_fullscreen = false;
+    let mut last_known_maximized = window.is_maximized();
+    let rt_for_bounds = rt.handle().clone();
+    let schedule_delayed_bounds_sync = move |proxy: &tao::event_loop::EventLoopProxy<UserEvent>| {
+        for delay_ms in [50u64, 180u64] {
+            let p = proxy.clone();
+            rt_for_bounds.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                let _ = p.send_event(UserEvent::WindowOp {
+                    op: WindowCmd::SyncWebViewBounds,
+                    reply: None,
+                });
+            });
+        }
+    };
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
@@ -485,8 +526,40 @@ fn main() {
                     }
                     *control_flow = ControlFlow::Exit;
                 }
-                WindowEvent::Resized(_) => {
-                    emit_win_state(&webview, &window, always_on_top_state);
+                WindowEvent::Resized(_)
+                | WindowEvent::Moved(_)
+                | WindowEvent::ScaleFactorChanged { .. } => {
+                    let cur_max = window.is_maximized();
+                    if window.is_minimized() {
+                        let _ = webview.set_memory_usage_level(MemoryUsageLevel::Low);
+                    } else {
+                        let _ = webview.set_memory_usage_level(MemoryUsageLevel::Normal);
+                        win_os::sync_fullscreen_chrome_and_webview_bounds(
+                            window.hwnd(),
+                            window.fullscreen().is_some(),
+                            cur_max,
+                            &webview.controller(),
+                            false,
+                        );
+                        if cur_max != last_known_maximized && !transitioning_fullscreen {
+                            last_known_maximized = cur_max;
+                            schedule_delayed_bounds_sync(&services.event_proxy);
+                        }
+                    }
+                    last_known_maximized = cur_max;
+                    if !transitioning_fullscreen {
+                        emit_win_state(&webview, &window, always_on_top_state);
+                    }
+                }
+                WindowEvent::Focused(focused) => {
+                    let level = if focused && !window.is_minimized() {
+                        MemoryUsageLevel::Normal
+                    } else if window.is_minimized() {
+                        MemoryUsageLevel::Low
+                    } else {
+                        MemoryUsageLevel::Normal
+                    };
+                    let _ = webview.set_memory_usage_level(level);
                 }
                 _ => {}
             },
@@ -515,13 +588,25 @@ fn main() {
                 UserEvent::WindowOp { op, reply } => {
                     let mut resp = Value::Null;
                     match op {
-                        WindowCmd::Minimize => window.set_minimized(true),
+                        WindowCmd::Minimize => {
+                            window.set_minimized(true);
+                            let _ = webview.set_memory_usage_level(MemoryUsageLevel::Low);
+                        }
                         WindowCmd::MaximizeToggle => {
                             if window.fullscreen().is_some() {
                                 window.set_fullscreen(None);
                             }
+                            was_maximized_before_fs = false;
                             let next = !window.is_maximized();
                             window.set_maximized(next);
+                            win_os::sync_fullscreen_chrome_and_webview_bounds(
+                                window.hwnd(),
+                                false,
+                                next,
+                                &webview.controller(),
+                                true,
+                            );
+                            schedule_delayed_bounds_sync(&services.event_proxy);
                             emit_win_state(&webview, &window, always_on_top_state);
                             resp = json!(next);
                         }
@@ -550,22 +635,70 @@ fn main() {
                         }
                         WindowCmd::ToggleFullscreen => {
                             let next = window.fullscreen().is_none();
-                            window.set_fullscreen(if next {
-                                Some(Fullscreen::Borderless(None))
+                            transitioning_fullscreen = true;
+                            if next {
+                                was_maximized_before_fs = window.is_maximized();
+                                if was_maximized_before_fs {
+                                    window.set_maximized(false);
+                                }
+                                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
                             } else {
-                                None
-                            });
+                                window.set_fullscreen(None);
+                                if was_maximized_before_fs {
+                                    was_maximized_before_fs = false;
+                                    window.set_maximized(true);
+                                }
+                            }
+                            transitioning_fullscreen = false;
+                            win_os::sync_fullscreen_chrome_and_webview_bounds(
+                                window.hwnd(),
+                                next,
+                                window.is_maximized(),
+                                &webview.controller(),
+                                true,
+                            );
+                            schedule_delayed_bounds_sync(&services.event_proxy);
                             emit_win_state(&webview, &window, always_on_top_state);
                             resp = json!(next);
                         }
                         WindowCmd::SetFullscreen(flag) => {
-                            window.set_fullscreen(if flag {
-                                Some(Fullscreen::Borderless(None))
-                            } else {
-                                None
-                            });
+                            transitioning_fullscreen = true;
+                            if flag && window.fullscreen().is_none() {
+                                was_maximized_before_fs = window.is_maximized();
+                                if was_maximized_before_fs {
+                                    window.set_maximized(false);
+                                }
+                                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                            } else if !flag && window.fullscreen().is_some() {
+                                window.set_fullscreen(None);
+                                if was_maximized_before_fs {
+                                    was_maximized_before_fs = false;
+                                    window.set_maximized(true);
+                                }
+                            }
+                            transitioning_fullscreen = false;
+                            win_os::sync_fullscreen_chrome_and_webview_bounds(
+                                window.hwnd(),
+                                window.fullscreen().is_some(),
+                                window.is_maximized(),
+                                &webview.controller(),
+                                true,
+                            );
+                            schedule_delayed_bounds_sync(&services.event_proxy);
                             emit_win_state(&webview, &window, always_on_top_state);
                             resp = json!(window.fullscreen().is_some());
+                        }
+                        WindowCmd::SyncWebViewBounds => {
+                            if !window.is_minimized() {
+                                win_os::sync_fullscreen_chrome_and_webview_bounds(
+                                    window.hwnd(),
+                                    window.fullscreen().is_some(),
+                                    window.is_maximized(),
+                                    &webview.controller(),
+                                    false,
+                                );
+                            }
+                            emit_win_state(&webview, &window, always_on_top_state);
                         }
                         WindowCmd::StartDrag => {
                             let _ = window.drag_window();
@@ -580,6 +713,17 @@ fn main() {
                                 && window.fullscreen().is_some()
                             {
                                 window.set_fullscreen(None);
+                                if was_maximized_before_fs {
+                                    was_maximized_before_fs = false;
+                                    window.set_maximized(true);
+                                }
+                                win_os::sync_fullscreen_chrome_and_webview_bounds(
+                                    window.hwnd(),
+                                    false,
+                                    window.is_maximized(),
+                                    &webview.controller(),
+                                    true,
+                                );
                                 emit_win_state(&webview, &window, always_on_top_state);
                             }
                             let _ = webview.evaluate_script(
@@ -596,6 +740,13 @@ fn main() {
                                 window.set_visible(true);
                                 window.set_focus();
                             }
+                            win_os::sync_fullscreen_chrome_and_webview_bounds(
+                                window.hwnd(),
+                                window.fullscreen().is_some(),
+                                window.is_maximized(),
+                                &webview.controller(),
+                                true,
+                            );
                             emit_win_state(&webview, &window, always_on_top_state);
                         }
                     }
@@ -1099,17 +1250,52 @@ async fn run_automated_selftest_inner(
     // Scenario 12: GitHub Auto-Updater Semver & Setup Asset Filter
     let sample_assets = vec![
         json!({ "name": "Uninstall-YummyOLED.exe", "browser_download_url": "https://example.com/u.exe" }),
-        json!({ "name": "YummyOLED-Setup-2.0.0.exe", "browser_download_url": "https://example.com/s.exe" }),
+        json!({ "name": "Yummy-Setup-2.1.0-beta.1.exe", "browser_download_url": "https://example.com/s.exe" }),
     ];
     let picked_setup = select_setup_asset(&sample_assets)
         .and_then(|a| a["name"].as_str())
-        == Some("YummyOLED-Setup-2.0.0.exe");
+        == Some("Yummy-Setup-2.1.0-beta.1.exe");
     let up_live = svc.updater.check_for_updates().await;
-    let scenario12_updater_ok = compare_semver("2.0.0", "1.1.1") == std::cmp::Ordering::Greater
+    let scenario12_updater_ok = compare_semver("2.1.0-beta.2", "2.1.0-beta.1") == std::cmp::Ordering::Greater
+        && compare_semver("2.1.0", "2.1.0-beta.1") == std::cmp::Ordering::Greater
         && picked_setup
         && up_live.get("repoUrl").and_then(|v| v.as_str()).is_some();
 
-    // Scenarios 6, 7, 8: Live WebView2 Renderer + WebGPU Anime4K + Auto-Marathon + Broken Stream Escape
+    // Scenario 14: Stack new/unwatched episode resolver (70% rule: 1..3 >=70%, ep 4 at 25% -> targets Ep 4 @ 350s)
+    svc.session.remove_watched_anime(1506);
+    svc.session.add_to_stack(&json!({
+        "animeId": 1506,
+        "title": "Вайолет Эвергарден",
+        "episode": "4",
+        "airedEpisodes": 4,
+    }));
+    for ep in ["1", "2", "3"] {
+        svc.session.update_progress(&json!({
+            "animeId": 1506,
+            "title": "Вайолет Эвергарден",
+            "episode": ep,
+            "currentTime": 1050,
+            "duration": 1420,
+            "fromPlayback": false,
+        }));
+    }
+    svc.session.update_progress(&json!({
+        "animeId": 1506,
+        "title": "Вайолет Эвергарден",
+        "episode": "4",
+        "currentTime": 350,
+        "duration": 1420,
+        "fromPlayback": false,
+    }));
+    let stack_updates_val = svc.api.get_stack_updates(&svc.session).await?;
+    let stack_target_ep4_ok = stack_updates_val
+        .as_array()
+        .and_then(|arr| arr.iter().find(|x| x["animeId"] == json!(1506)))
+        .map(|item| item["targetEpisode"] == json!("4") && item["targetResumeTime"] == json!(350))
+        .unwrap_or(false);
+    svc.session.remove_from_stack(1506);
+
+    // Scenarios 6, 7, 8 & v2.1.0-beta.1 Player/AI/HUD checks:
     let ui_check = eval_in_webview(
         svc,
         r#"(async () => {
@@ -1170,6 +1356,7 @@ async fn run_automated_selftest_inner(
 
           const noFrameGenUi = document.getElementById('aiCustomFrameGenCheck') === null;
 
+          // 70% completion rule (1000/1422 = 70.3%) + completed anime removal check
           await window.yummyAPI.updateProgress({
             animeId: 1506,
             title: 'Вайолет Эвергарден',
@@ -1194,7 +1381,8 @@ async fn run_automated_selftest_inner(
             Boolean(document.getElementById('catalogInfiniteSentinel')) &&
             Boolean(document.getElementById('homeInfiniteSentinel')) &&
             Boolean(document.getElementById('similarInfiniteSentinel')) &&
-            Boolean(document.getElementById('scheduleInfiniteSentinel'));
+            Boolean(document.getElementById('scheduleInfiniteSentinel')) &&
+            Boolean(document.getElementById('homeStackUpdatesSection'));
 
           const hdrStyle = getComputedStyle(document.querySelector('.settings-header-centered'));
           const updaterUiReady =
@@ -1205,15 +1393,51 @@ async fn run_automated_selftest_inner(
             Boolean(document.getElementById('stageEscapeToolbar')) &&
             Boolean(document.getElementById('stageErrorOverlay')) &&
             Boolean(document.getElementById('hudEpisodeSelect')) &&
+            Boolean(document.getElementById('toggleClassicPlayerBtn')) &&
             Boolean(document.getElementById('__yummyResizeZones')) &&
             typeof window.yummyAPI.checkForUpdates === 'function' &&
+            typeof window.yummyAPI.getStackUpdates === 'function' &&
             typeof window.yummyAPI.onWindowEscape === 'function' &&
             typeof window.yummyAPI.importWatchedBulk === 'function';
 
-          // Scenario 7: Auto-Marathon across Esc & manual episode switches
+          // Open anime 1506 with AI OFF -> must default to Custom Direct Player!
           await window.__yummyOpenAnime(1506);
-          await new Promise((r) => setTimeout(r, 900));
+          for (let i = 0; i < 35 && document.getElementById('nativePlayerWrap').classList.contains('hidden'); i++) {
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          const customPlayerDefaultWithoutAi =
+            !document.getElementById('nativePlayerWrap').classList.contains('hidden') &&
+            toggle.checked === false;
 
+          // Turn AI ON and switch to another anime (5312 / Ep 1 or reload 1506) -> AI must stay ON!
+          toggle.checked = true;
+          await toggle.onchange({ target: toggle });
+          await window.__yummyOpenAnime(1506, { episode: '2' });
+          for (let i = 0; i < 20 && document.getElementById('nativePlayerWrap').classList.contains('hidden'); i++) {
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          const aiPersistedAcrossSwitch = toggle.checked === true;
+          toggle.checked = false;
+          await toggle.onchange({ target: toggle });
+
+          // HUD auto-hide timer check
+          const vid = document.getElementById('nativeVideoEl');
+          let hudAutoHideOk = false;
+          try {
+            if (window.__yummyTestHudAutoHide) {
+              hudAutoHideOk = await window.__yummyTestHudAutoHide();
+            }
+          } catch (_) {}
+
+          // Skip merge preservation check
+          const skipMergePreserved = typeof window.__yummyMergeSkips === 'function'
+            ? (window.__yummyMergeSkips(
+                { opening: { start: 80, end: 170, length: 90 }, ending: null, source: 'kodik' },
+                { opening: null, ending: { start: 1320, end: 1410, length: 90 }, source: 'aniskip' }
+              )?.opening?.end === 170)
+            : false;
+
+          // Scenario 7: Auto-Marathon across Esc & manual episode switches
           document.getElementById('marathonFullscreenBtn').click();
           for (let i = 0; i < 30 && document.getElementById('nativePlayerWrap').classList.contains('hidden'); i++) {
             await new Promise((r) => setTimeout(r, 200));
@@ -1231,7 +1455,7 @@ async fn run_automated_selftest_inner(
             !document.getElementById('nativePlayerWrap').classList.contains('hidden');
 
           const ep2Btn = Array.from(document.querySelectorAll('#episodesGrid .ep-btn')).find(
-            (b) => b.textContent.trim() === '2'
+            (b) => b.dataset.ep === '2'
           );
           if (ep2Btn) ep2Btn.click();
           await new Promise((r) => setTimeout(r, 350));
@@ -1254,9 +1478,11 @@ async fn run_automated_selftest_inner(
             !document.getElementById('nativePlayerWrap').classList.contains('hidden') &&
             document.getElementById('hudEpisodeSelect').value === '3';
 
-          // Scenario 8: Broken stream error overlay + iframe Escape collapse
+          // Scenario 8: Switch to classic iframe mode & verify broken stream error overlay + iframe Escape collapse
           document.getElementById('stopMarathonBtn').click();
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 200));
+          document.getElementById('toggleClassicPlayerBtn').click();
+          await new Promise((r) => setTimeout(r, 350));
           window.postMessage({ __yummyBridgeKey: 'F11' }, '*');
           await new Promise((r) => setTimeout(r, 250));
           const enteredIframeFull = document.body.classList.contains('stage-fullscreen');
@@ -1286,6 +1512,10 @@ async fn run_automated_selftest_inner(
             hasSmoothSkipOverlay,
             infiniteScrollReady,
             updaterUiReady,
+            customPlayerDefaultWithoutAi,
+            aiPersistedAcrossSwitch,
+            hudAutoHideOk,
+            skipMergePreserved,
             marathonFixesOk: ep1CustomActive && escMinimizedOk && marathonSurvivedEsc && ep2StayedCustom && ep3StayedCustom,
             brokenStreamRecoveryOk: errorOverlayShown && iframeEscForwardedOk,
             settingsHeaderAlign: hdrStyle.textAlign
@@ -1311,6 +1541,7 @@ async fn run_automated_selftest_inner(
         && scenario10_skips_ok
         && scenario12_updater_ok
         && scenario13_ffmpeg_cancel_ok
+        && stack_target_ep4_ok
         && gpu["hasAnime4KModels"] == json!(true)
         && gpu["hasUpscaleShader"] == json!(true)
         && gpu["hasFfmpeg"] == json!(true)
@@ -1331,6 +1562,10 @@ async fn run_automated_selftest_inner(
         && ui_check["hasSmoothSkipOverlay"] == json!(true)
         && ui_check["infiniteScrollReady"] == json!(true)
         && ui_check["updaterUiReady"] == json!(true)
+        && ui_check["customPlayerDefaultWithoutAi"] == json!(true)
+        && ui_check["aiPersistedAcrossSwitch"] == json!(true)
+        && ui_check["hudAutoHideOk"] == json!(true)
+        && ui_check["skipMergePreserved"] == json!(true)
         && ui_check["marathonFixesOk"] == json!(true)
         && ui_check["brokenStreamRecoveryOk"] == json!(true)
         && ui_check["settingsHeaderAlign"] == json!("center");
@@ -1364,6 +1599,7 @@ async fn run_automated_selftest_inner(
             },
             "s12_updaterSemverAndFilter": scenario12_updater_ok,
             "s13_ffmpegCancelAndCleanup": scenario13_ffmpeg_cancel_ok,
+            "s14_stackUpdatesTargetEp4": stack_target_ep4_ok,
         },
         "ui": ui_check,
     }))

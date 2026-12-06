@@ -35,6 +35,9 @@
       this.isLoopActive = false;
       this.cleanupFn = null;
       this.onStats = null;
+      this._cachedSampler = null;
+      this._cachedBlitPipeline = null;
+      this._cachedBlitFormat = null;
     }
 
     async ensureHlsLoaded() {
@@ -63,8 +66,33 @@
       this.device = await adapter.requestDevice();
       this.device.lost.then(() => {
         this.device = null;
+        this._cachedSampler = null;
+        this._cachedBlitPipeline = null;
+        this._cachedBlitFormat = null;
       });
       return this.device;
+    }
+
+    _destroyStageResources(stage) {
+      if (!stage || typeof stage !== 'object') return;
+      const seen = new Set();
+      const visit = (obj, depth) => {
+        if (!obj || typeof obj !== 'object' || seen.has(obj) || depth > 3) return;
+        seen.add(obj);
+        if (typeof obj.destroy === 'function' && obj !== this.device) {
+          try {
+            obj.destroy();
+          } catch (_) {}
+        }
+        if (Array.isArray(obj)) {
+          for (const el of obj) visit(el, depth + 1);
+          return;
+        }
+        for (const val of Object.values(obj)) {
+          if (val && typeof val === 'object') visit(val, depth + 1);
+        }
+      };
+      visit(stage, 0);
     }
 
     async ensureShadersLoaded() {
@@ -175,24 +203,34 @@
         : null;
       const finalSourceTex = a4kStage ? a4kStage.getOutputTexture() : rawTex;
 
-      const sampler = device.createSampler({
-        magFilter: 'linear',
-        minFilter: 'linear',
-        addressModeU: 'clamp-to-edge',
-        addressModeV: 'clamp-to-edge'
-      });
+      const sampler =
+        this._cachedSampler ||
+        (this._cachedSampler = device.createSampler({
+          magFilter: 'linear',
+          minFilter: 'linear',
+          addressModeU: 'clamp-to-edge',
+          addressModeV: 'clamp-to-edge'
+        }));
 
-      const blitModule = device.createShaderModule({ code: this.upscaleShaderCode });
-      const blitPipeline = device.createRenderPipeline({
-        layout: 'auto',
-        vertex: { module: blitModule, entryPoint: 'vsMain' },
-        fragment: {
-          module: blitModule,
-          entryPoint: 'fsMain',
-          targets: [{ format }]
-        },
-        primitive: { topology: 'triangle-list' }
-      });
+      let blitPipeline =
+        this._cachedBlitPipeline && this._cachedBlitFormat === format
+          ? this._cachedBlitPipeline
+          : null;
+      if (!blitPipeline) {
+        const blitModule = device.createShaderModule({ code: this.upscaleShaderCode });
+        blitPipeline = device.createRenderPipeline({
+          layout: 'auto',
+          vertex: { module: blitModule, entryPoint: 'vsMain' },
+          fragment: {
+            module: blitModule,
+            entryPoint: 'fsMain',
+            targets: [{ format }]
+          },
+          primitive: { topology: 'triangle-list' }
+        });
+        this._cachedBlitPipeline = blitPipeline;
+        this._cachedBlitFormat = format;
+      }
 
       const uniformBuffer = device.createBuffer({
         size: 16,
@@ -346,6 +384,7 @@
         video.removeEventListener('emptied', pauseLoop);
         video.removeEventListener('seeked', onSeeked);
         document.removeEventListener('visibilitychange', onVisibilityChange);
+        try { this._destroyStageResources(a4kStage); } catch (_) {}
         try { rawTex.destroy(); } catch (_) {}
         try { uniformBuffer.destroy(); } catch (_) {}
         try { ctx.unconfigure(); } catch (_) {}

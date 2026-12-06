@@ -11,12 +11,12 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("YummyOLED Setup")]
-[assembly: AssemblyDescription("Modern Windows Installer for YummyOLED Anime Desktop")]
+[assembly: AssemblyTitle("Yummy Setup")]
+[assembly: AssemblyDescription("Windows Installer for Yummy Anime Desktop")]
 [assembly: AssemblyCompany("ClearName666")]
-[assembly: AssemblyProduct("YummyOLED")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyProduct("Yummy")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 namespace YummyInstaller
 {
@@ -182,7 +182,7 @@ namespace YummyInstaller
 
         public SetupWizardForm(string defaultDir)
         {
-            Text = "Установка YummyOLED v" + Program.APP_VERSION;
+            Text = "Установка Yummy v" + Program.APP_VERSION;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             Size = new Size(620, 440);
@@ -202,7 +202,7 @@ namespace YummyInstaller
 
             Label brand = new Label
             {
-                Text = "●  YUMMYOLED SETUP  •  v" + Program.APP_VERSION + " (Windows x64)",
+                Text = "●  YUMMY SETUP  •  v" + Program.APP_VERSION + " (Windows x64)",
                 ForeColor = Color.FromArgb(255, 42, 95),
                 Font = new Font("Segoe UI", 9.8f, FontStyle.Bold),
                 AutoSize = true,
@@ -243,7 +243,7 @@ namespace YummyInstaller
 
             Label heroTitle = new Label
             {
-                Text = "Установка YummyOLED — Anime Desktop",
+                Text = "Установка Yummy — Anime Desktop",
                 Font = new Font("Segoe UI", 16.5f, FontStyle.Bold),
                 ForeColor = Color.White,
                 AutoSize = true,
@@ -253,7 +253,7 @@ namespace YummyInstaller
 
             Label heroSub = new Label
             {
-                Text = "Современный OLED-клиент аниме на базе Chromium с AdBlock, стопкой просмотра и ИИ-апскейлом Anime4K.",
+                Text = "Клиент для просмотра аниме на базе Chromium WebView2 с AdBlock, стопкой и апскейлом Anime4K.",
                 Font = new Font("Segoe UI", 9.5f),
                 ForeColor = Color.FromArgb(158, 164, 184),
                 Size = new Size(560, 38),
@@ -310,13 +310,14 @@ namespace YummyInstaller
             {
                 using (FolderBrowserDialog fbd = new FolderBrowserDialog())
                 {
-                    fbd.Description = "Выберите папку для установки YummyOLED";
+                    fbd.Description = "Выберите папку для установки Yummy";
                     fbd.SelectedPath = _pathBox.Text;
                     if (fbd.ShowDialog(this) == DialogResult.OK)
                     {
                         string sel = fbd.SelectedPath;
-                        if (!sel.EndsWith("YummyOLED", StringComparison.OrdinalIgnoreCase))
-                            sel = Path.Combine(sel, "YummyOLED");
+                        if (!sel.EndsWith("Yummy", StringComparison.OrdinalIgnoreCase) &&
+                            !sel.EndsWith("YummyOLED", StringComparison.OrdinalIgnoreCase))
+                            sel = Path.Combine(sel, "Yummy");
                         _pathBox.Text = sel;
                     }
                 }
@@ -355,7 +356,7 @@ namespace YummyInstaller
             };
             _launchAfterCheck = new CheckBox
             {
-                Text = "Запустить YummyOLED сразу после завершения установки",
+                Text = "Запустить Yummy сразу после завершения установки",
                 Checked = true,
                 Font = new Font("Segoe UI", 9.8f),
                 ForeColor = Color.FromArgb(235, 238, 245),
@@ -417,7 +418,7 @@ namespace YummyInstaller
             // Footer Buttons
             _installBtn = new OledButton
             {
-                Text = "Установить YummyOLED →",
+                Text = "Установить Yummy →",
                 IsPrimary = true,
                 Size = new Size(220, 44),
                 Location = new Point(370, 372)
@@ -517,7 +518,7 @@ namespace YummyInstaller
             string targetDir = _pathBox.Text.Trim();
             if (string.IsNullOrEmpty(targetDir))
             {
-                MessageBox.Show(this, "Укажите папку для установки.", "YummyOLED Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Укажите папку для установки.", "Yummy Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -539,7 +540,7 @@ namespace YummyInstaller
                     {
                         _installing = false;
                         _completed = true;
-                        _progressTitle.Text = "✓ YummyOLED успешно установлен!";
+                        _progressTitle.Text = "✓ Yummy успешно установлен!";
                         _progressDetail.Text = "Папка: " + targetDir;
                         _progressFill.Width = 552;
                         _installBtn.Text = _launchAfterCheck.Checked ? "Запустить и выйти" : "Готово";
@@ -555,7 +556,7 @@ namespace YummyInstaller
                         _progressPanel.Visible = false;
                         _installBtn.Enabled = true;
                         _cancelBtn.Enabled = true;
-                        MessageBox.Show(this, "Ошибка установки:\n" + ex.Message, "YummyOLED Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        MessageBox.Show(this, "Ошибка установки:\n" + ex.Message, "Yummy Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }));
                 }
             });
@@ -566,7 +567,7 @@ namespace YummyInstaller
 
     static class Program
     {
-        public const string APP_VERSION = "2.0.0";
+        public const string APP_VERSION = "2.1.0-beta.1";
         private const string MAGIC_FOOTER = "YUMMYSETUP01";
         private const string UNINSTALL_REG_KEY = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\YummyOLED";
 
@@ -824,20 +825,28 @@ namespace YummyInstaller
                 RegisterInWindowsUninstall(targetDir, mainExe, uninstallExe, totalExtractedBytes);
             }
 
-            if (createDesktopShortcut)
+            string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string oldDesktopLnk = Path.Combine(desktopDir, "YummyOLED.lnk");
+            bool hadOldDesktop = File.Exists(oldDesktopLnk);
+            if (createDesktopShortcut || (hadOldDesktop && !portableMode))
             {
                 progress(96, "Создание ярлыка на Рабочем столе...");
-                string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "YummyOLED.lnk");
-                CreateWindowsShortcut(desktopLnk, mainExe, targetDir, "YummyOLED — Anime Desktop Client", mainExe);
+                try { if (hadOldDesktop) File.Delete(oldDesktopLnk); } catch { }
+                string desktopLnk = Path.Combine(desktopDir, "Yummy.lnk");
+                CreateWindowsShortcut(desktopLnk, mainExe, targetDir, "Yummy — Anime Desktop Client", mainExe);
             }
 
-            if (createStartMenu)
+            string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            string oldSmDir = Path.Combine(programsDir, "YummyOLED");
+            bool hadOldSm = Directory.Exists(oldSmDir);
+            if (createStartMenu || (hadOldSm && !portableMode))
             {
                 progress(98, "Добавление в меню «Пуск»...");
-                string smDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "YummyOLED");
+                try { if (hadOldSm) Directory.Delete(oldSmDir, true); } catch { }
+                string smDir = Path.Combine(programsDir, "Yummy");
                 Directory.CreateDirectory(smDir);
-                CreateWindowsShortcut(Path.Combine(smDir, "YummyOLED.lnk"), mainExe, targetDir, "YummyOLED — Anime Desktop", mainExe);
-                CreateWindowsShortcut(Path.Combine(smDir, "Удалить YummyOLED.lnk"), uninstallExe, targetDir, "Удаление или переустановка YummyOLED", uninstallExe);
+                CreateWindowsShortcut(Path.Combine(smDir, "Yummy.lnk"), mainExe, targetDir, "Yummy — Anime Desktop", mainExe);
+                CreateWindowsShortcut(Path.Combine(smDir, "Удалить Yummy.lnk"), uninstallExe, targetDir, "Удаление или переустановка Yummy", uninstallExe);
             }
 
             progress(100, "Установка успешно завершена!");
@@ -849,7 +858,7 @@ namespace YummyInstaller
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UNINSTALL_REG_KEY))
             {
                 if (key == null) return;
-                key.SetValue("DisplayName", "YummyOLED — Anime Desktop", RegistryValueKind.String);
+                key.SetValue("DisplayName", "Yummy — Anime Desktop", RegistryValueKind.String);
                 key.SetValue("DisplayVersion", APP_VERSION, RegistryValueKind.String);
                 key.SetValue("Publisher", "ClearName666", RegistryValueKind.String);
                 key.SetValue("DisplayIcon", mainExe + ",0", RegistryValueKind.String);

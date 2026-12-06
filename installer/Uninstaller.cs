@@ -11,12 +11,12 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("YummyOLED Uninstaller & Maintenance")]
-[assembly: AssemblyDescription("Modern Uninstaller and Reinstaller for YummyOLED Anime Desktop")]
+[assembly: AssemblyTitle("Yummy Uninstaller & Maintenance")]
+[assembly: AssemblyDescription("Modern Uninstaller and Reinstaller for Yummy Anime Desktop")]
 [assembly: AssemblyCompany("ClearName666")]
-[assembly: AssemblyProduct("YummyOLED")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyProduct("Yummy")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 namespace YummyUninstaller
 {
@@ -120,7 +120,7 @@ namespace YummyUninstaller
             _installDir = installDir;
             _reinstallDefault = reinstallDefault;
 
-            Text = "Удаление и обслуживание YummyOLED";
+            Text = "Удаление и обслуживание Yummy";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             Size = new Size(560, 370);
@@ -146,7 +146,7 @@ namespace YummyUninstaller
 
             Label brand = new Label
             {
-                Text = "●  YUMMYOLED — УПРАВЛЕНИЕ ПРОГРАММОЙ",
+                Text = "●  YUMMY — УПРАВЛЕНИЕ ПРОГРАММОЙ",
                 ForeColor = Color.FromArgb(255, 42, 95),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 AutoSize = true,
@@ -180,7 +180,7 @@ namespace YummyUninstaller
 
             Label heading = new Label
             {
-                Text = _reinstallDefault ? "Переустановка или удаление YummyOLED" : "Удаление программы YummyOLED",
+                Text = _reinstallDefault ? "Переустановка или удаление Yummy" : "Удаление программы Yummy",
                 Font = new Font("Segoe UI", 15f, FontStyle.Bold),
                 ForeColor = Color.White,
                 AutoSize = true,
@@ -312,7 +312,7 @@ namespace YummyUninstaller
                         _busy = false;
                         MessageBox.Show(
                             this,
-                            "Программа YummyOLED и все выбранные компоненты полностью удалены с вашего компьютера.",
+                            "Программа Yummy и все выбранные компоненты полностью удалены с вашего компьютера.",
                             "Удаление завершено",
                             MessageBoxButtons.OK,
                             MessageBoxIcon.Information
@@ -325,7 +325,7 @@ namespace YummyUninstaller
                     Invoke(new Action(() =>
                     {
                         _busy = false;
-                        MessageBox.Show(this, "Ошибка при удалении:\n" + ex.Message, "YummyOLED", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        MessageBox.Show(this, "Ошибка при удалении:\n" + ex.Message, "Yummy", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         Close();
                     }));
                 }
@@ -345,15 +345,30 @@ namespace YummyUninstaller
                     ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
                     SetProgress(8, "Запрос последнего релиза из GitHub (ClearName666/Yummy)...");
 
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/ClearName666/Yummy/releases/latest");
-                    req.UserAgent = "YummyOLED-Reinstaller/1.0";
-                    req.Accept = "application/vnd.github+json";
-
-                    string json;
-                    using (WebResponse resp = req.GetResponse())
-                    using (StreamReader sr = new StreamReader(resp.GetResponseStream()))
+                    string json = "";
+                    try
                     {
-                        json = sr.ReadToEnd();
+                        HttpWebRequest listReq = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/ClearName666/Yummy/releases?per_page=5");
+                        listReq.UserAgent = "Yummy-Reinstaller/2.1";
+                        listReq.Accept = "application/vnd.github+json";
+                        using (WebResponse resp = listReq.GetResponse())
+                        using (StreamReader sr = new StreamReader(resp.GetResponseStream()))
+                        {
+                            json = sr.ReadToEnd();
+                        }
+                    }
+                    catch { }
+
+                    if (string.IsNullOrEmpty(json) || json.IndexOf("browser_download_url", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/ClearName666/Yummy/releases/latest");
+                        req.UserAgent = "Yummy-Reinstaller/2.1";
+                        req.Accept = "application/vnd.github+json";
+                        using (WebResponse resp = req.GetResponse())
+                        using (StreamReader sr = new StreamReader(resp.GetResponseStream()))
+                        {
+                            json = sr.ReadToEnd();
+                        }
                     }
 
                     Match m = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*Setup[^\"]*\\.exe)\"", RegexOptions.IgnoreCase);
@@ -367,12 +382,12 @@ namespace YummyUninstaller
                     }
 
                     string downloadUrl = m.Groups[1].Value;
-                    string tempSetup = Path.Combine(Path.GetTempPath(), "YummyOLED-Reinstall-Setup.exe");
+                    string tempSetup = Path.Combine(Path.GetTempPath(), "Yummy-Reinstall-Setup.exe");
 
-                    SetProgress(18, "Скачивание свежего установщика YummyOLED...");
+                    SetProgress(18, "Скачивание свежего установщика Yummy...");
                     using (WebClient wc = new WebClient())
                     {
-                        wc.Headers.Add("User-Agent", "YummyOLED-Reinstaller/1.0");
+                        wc.Headers.Add("User-Agent", "Yummy-Reinstaller/2.1");
                         ManualResetEvent done = new ManualResetEvent(false);
                         Exception dlErr = null;
                         wc.DownloadProgressChanged += (s, ev) =>
@@ -392,7 +407,7 @@ namespace YummyUninstaller
                     SetProgress(86, "Очистка предыдущей версии программы...");
                     Program.PerformUninstallEngine(_installDir, wipeData, (p, msg) => { });
 
-                    SetProgress(100, "Запуск чистой установки YummyOLED...");
+                    SetProgress(100, "Запуск чистой установки Yummy...");
                     Process.Start(new ProcessStartInfo
                     {
                         FileName = tempSetup,
@@ -416,7 +431,7 @@ namespace YummyUninstaller
                         _cancelBtn.Enabled = true;
                         _wipeDataCheck.Enabled = true;
                         SetProgress(0, "Не удалось скачать переустановщик: " + ex.Message);
-                        MessageBox.Show(this, "Не удалось выполнить онлайн-переустановку:\n" + ex.Message, "YummyOLED", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(this, "Не удалось выполнить онлайн-переустановку:\n" + ex.Message, "Yummy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }));
                 }
             });
@@ -507,7 +522,7 @@ namespace YummyUninstaller
 
         public static void PerformUninstallEngine(string installDir, bool wipeUserData, Action<int, string> progress)
         {
-            progress(10, "Завершение запущенных процессов YummyOLED...");
+            progress(10, "Завершение запущенных процессов Yummy...");
             foreach (string procName in new[] { "YummyOLED", "YummyAnime" })
             {
                 foreach (Process p in Process.GetProcessesByName(procName))
@@ -537,19 +552,20 @@ namespace YummyUninstaller
             try
             {
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                foreach (string lnk in new[] { "YummyOLED.lnk", "YummyOLED Anime.lnk" })
+                foreach (string lnk in new[] { "Yummy.lnk", "YummyOLED.lnk", "YummyOLED Anime.lnk" })
                 {
                     string p = Path.Combine(desktop, lnk);
                     if (File.Exists(p)) File.Delete(p);
                 }
 
-                string startMenuFolder = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                    "YummyOLED"
-                );
-                if (Directory.Exists(startMenuFolder))
+                string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                foreach (string smName in new[] { "Yummy", "YummyOLED" })
                 {
-                    Directory.Delete(startMenuFolder, true);
+                    string startMenuFolder = Path.Combine(programs, smName);
+                    if (Directory.Exists(startMenuFolder))
+                    {
+                        Directory.Delete(startMenuFolder, true);
+                    }
                 }
             }
             catch { }

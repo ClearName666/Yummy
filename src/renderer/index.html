@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>YummyOLED — Anime Desktop</title>
+  <title>Yummy — Anime Desktop</title>
   <link rel="stylesheet" href="./styles.css" />
   <!-- Heavy AI/HLS models in ./models/ are lazy-loaded ONLY when AI toggle is turned ON -->
   <script src="./gpuEngine.js"></script>
@@ -14,8 +14,8 @@
     <div class="titlebar-left">
       <div class="brand" id="brandHomeBtn" title="На главную">
         <span class="brand-dot"></span>
-        <span class="brand-name">YUMMY<span class="brand-accent">OLED</span></span>
-        <span class="brand-tag">CHROMIUM</span>
+        <span class="brand-name">YUMMY</span>
+        <span class="brand-tag">BETA</span>
       </div>
     </div>
 
@@ -123,6 +123,19 @@
     <main class="viewport" id="mainViewport">
       <!-- VIEW: HOME & RECOMMENDATIONS -->
       <section class="view-page active" id="view-home">
+        <div class="section-block stack-updates-banner hidden" id="homeStackUpdatesSection">
+          <div class="section-header compact-header">
+            <div>
+              <h2 class="section-title">⚡ Новые и непросмотренные серии в вашей стопке</h2>
+              <p class="section-sub">Мгновенный переход к серии, на которой вы остановились</p>
+            </div>
+            <div class="section-actions">
+              <button class="btn-mini" id="refreshStackUpdatesBtn" title="Проверить выход новых серий">↻ Обновить</button>
+            </div>
+          </div>
+          <div class="stack-updates-strip" id="homeStackUpdatesGrid"></div>
+        </div>
+
         <div id="homeHeroContainer"></div>
 
         <div class="section-block hidden" id="homeStackSection">
@@ -544,6 +557,9 @@
               <button class="btn-obsidian" id="downloadWholeAnimeBtn" title="Скачать все серии этого аниме в выбранную папку">
                 ⬇ Скачать всё аниме
               </button>
+              <button class="btn-obsidian" id="toggleClassicPlayerBtn" title="Переключить между встроенным кастомным плеером и классическим веб-плеером (iframe)">
+                🌐 Веб-плеер
+              </button>
               <button class="btn-obsidian" id="cinemaModeBtn" title="Режим кинотеатра">⛶ Кинорежим</button>
             </div>
           </div>
@@ -910,7 +926,7 @@
             <div class="setting-card">
               <div>
                 <h3>🖥 Вывести ярлык на Рабочий стол Windows</h3>
-                <p>Создает ярлык быстрого запуска YummyOLED на вашем рабочем столе (по подтверждению).</p>
+                <p>Создает ярлык быстрого запуска Yummy на вашем рабочем столе (по подтверждению).</p>
               </div>
               <button class="btn-primary" id="settingsCreateShortcutBtn">Создать ярлык</button>
             </div>
@@ -1010,7 +1026,7 @@
   <div class="modal-backdrop hidden" id="updateModal">
     <div class="modal-window modal-sm">
       <div class="modal-header">
-        <h3 id="updateModalTitle">🔄 Обновление YummyOLED</h3>
+        <h3 id="updateModalTitle">🔄 Обновление Yummy</h3>
         <button class="btn-top-icon" id="closeUpdateModalBtn">✕</button>
       </div>
       <div class="dl-modal-body">

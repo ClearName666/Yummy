@@ -83,8 +83,18 @@ pub fn build_dual_context_init_script(ipc_token: &str, local_port: u16) -> Strin
 
       const vids = findVideosDeep(document);
       if (!vids.length) {{
-        if (payload.cmd === 'seek' && typeof payload.seconds === 'number') {{
-          window.__yummyPendingSeek = payload.seconds;
+        if (payload.cmd === 'seek') {{
+          if (typeof payload.seconds === 'number') {{
+            window.__yummyPendingSeek = Math.max(0, payload.seconds);
+            window.__yummyPendingSeekDelta = null;
+          }} else if (typeof payload.deltaSeconds === 'number') {{
+            window.__yummyPendingSeekDelta = payload.deltaSeconds;
+          }}
+        }}
+        if (reqId) {{
+          try {{
+            window.top.postMessage({{ __yummyCmdAck: reqId, result: {{ ok: false, queued: true }} }}, '*');
+          }} catch (_) {{}}
         }}
         return;
       }}
@@ -181,6 +191,17 @@ pub fn build_dual_context_init_script(ipc_token: &str, local_port: u16) -> Strin
           }}, '*');
         }} catch (_) {{}}
         return;
+      }}
+
+      if (window.__yummyPendingSeekDelta !== undefined && window.__yummyPendingSeekDelta !== null && v.readyState >= 1) {{
+        const d = Number(window.__yummyPendingSeekDelta);
+        window.__yummyPendingSeekDelta = null;
+        const t = Math.max(0, (Number(v.currentTime) || 0) + d);
+        if (!v.duration || t < v.duration - 2) {{
+          try {{
+            v.currentTime = t;
+          }} catch (_) {{}}
+        }}
       }}
 
       if (window.__yummyPendingSeek !== undefined && window.__yummyPendingSeek !== null && v.readyState >= 1) {{
@@ -338,7 +359,7 @@ pub fn build_dual_context_init_script(ipc_token: &str, local_port: u16) -> Strin
           pendingPlayerCmds.delete(reqId);
           resolve({{ ok: false }});
         }}
-      }}, 350);
+      }}, 900);
 
       pendingPlayerCmds.set(reqId, (res) => {{
         clearTimeout(timer);
@@ -472,6 +493,7 @@ pub fn build_dual_context_init_script(ipc_token: &str, local_port: u16) -> Strin
       getRecommendations: (animeId, limit, offset) => invoke('api:getRecommendations', [animeId, limit, offset]),
       getSmartRecommendations: (stackIds) => invoke('api:getSmartRecommendations', [stackIds]),
       getSchedule: () => invoke('api:getSchedule', []),
+      getStackUpdates: () => invoke('api:getStackUpdates', []),
 
       // Direct Stream, Skip Timings & GPU Capabilities (3)
       resolveStream: (payload) => invoke('stream:resolve', [payload]),

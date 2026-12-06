@@ -79,21 +79,35 @@ fn embed_windows_icon(out_dir: &Path, icon_path: &Path, target_env: &str) {
         .replace("\\\\?\\", "")
         .replace('\\', "/");
 
+    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "2.1.0-beta.1".to_string());
+    let core_nums: Vec<u16> = pkg_ver
+        .split('-')
+        .next()
+        .unwrap_or("2.1.0")
+        .split('.')
+        .filter_map(|p| p.parse::<u16>().ok())
+        .collect();
+    let maj = core_nums.first().copied().unwrap_or(2);
+    let min = core_nums.get(1).copied().unwrap_or(1);
+    let pat = core_nums.get(2).copied().unwrap_or(0);
+    let win_ver_comma = format!("{maj},{min},{pat},0");
+    let win_ver_dot = format!("{maj}.{min}.{pat}.0");
+
     let rc_content = format!(
         "1 ICON \"{icon_escaped}\"\n\
          1 VERSIONINFO\n\
-         FILEVERSION 2,0,0,0\n\
-         PRODUCTVERSION 2,0,0,0\n\
+         FILEVERSION {win_ver_comma}\n\
+         PRODUCTVERSION {win_ver_comma}\n\
          BEGIN\n\
            BLOCK \"StringFileInfo\"\n\
            BEGIN\n\
              BLOCK \"040904b0\"\n\
              BEGIN\n\
-               VALUE \"CompanyName\", \"YummyOLED\\0\"\n\
-               VALUE \"FileDescription\", \"YummyOLED Native Anime Client\\0\"\n\
-               VALUE \"FileVersion\", \"2.0.0.0\\0\"\n\
-               VALUE \"ProductName\", \"YummyOLED\\0\"\n\
-               VALUE \"ProductVersion\", \"2.0.0\\0\"\n\
+               VALUE \"CompanyName\", \"ClearName666\\0\"\n\
+               VALUE \"FileDescription\", \"Yummy Native Anime Client\\0\"\n\
+               VALUE \"FileVersion\", \"{win_ver_dot}\\0\"\n\
+               VALUE \"ProductName\", \"Yummy\\0\"\n\
+               VALUE \"ProductVersion\", \"{pkg_ver}\\0\"\n\
              END\n\
            END\n\
            BLOCK \"VarFileInfo\"\n\

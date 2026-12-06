@@ -1,7 +1,10 @@
+use crate::session::SessionStore;
+use futures_util::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PRIMARY_BASE: &str = "https://old.yummyani.me/api";
@@ -170,9 +173,9 @@ impl ApiService {
         }
         let now = Instant::now();
         let mut guard = self.cache.lock();
-        if guard.len() >= 512 {
+        if guard.len() >= 96 {
             guard.retain(|_, v| now <= v.expires_at);
-            if guard.len() >= 512 {
+            if guard.len() >= 96 {
                 guard.clear();
             }
         }
@@ -538,5 +541,211 @@ impl ApiService {
 
         combined.truncate(24);
         Ok(Value::Array(combined))
+    }
+
+    /// Computes new & unwatched episodes across the user's active stack in parallel on Rust,
+    /// applying the 70% completion rule and returning the earliest incomplete episode for each title.
+    pub async fn get_stack_updates(&self, session: &Arc<SessionStore>) -> Result<Value, String> {
+        let snapshot = session.get_state_typed_snapshot();
+        if snapshot.active_stack.is_empty() {
+            return Ok(json!([]));
+        }
+
+        let watched_ids: HashSet<i64> = snapshot
+            .watched_anime
+            .iter()
+            .filter_map(|w| w.get("animeId").and_then(|v| v.as_i64()))
+            .collect();
+
+        let stack_targets: Vec<Value> = snapshot
+            .active_stack
+            .iter()
+            .filter(|item| {
+                let id = item.get("animeId").and_then(|v| v.as_i64()).unwrap_or(0);
+                id > 0 && !watched_ids.contains(&id)
+            })
+            .take(12)
+            .cloned()
+            .collect();
+
+        if stack_targets.is_empty() {
+            return Ok(json!([]));
+        }
+
+        let fetched: Vec<(Value, Result<Value, String>)> = stream::iter(stack_targets)
+            .map(|item| async move {
+                let id = item.get("animeId").and_then(|v| v.as_i64()).unwrap_or(0);
+                let res = self.get_anime_details(&id.to_string()).await;
+                (item, res)
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+
+        let mut results: Vec<Value> = Vec::new();
+        for (stack_item, details_res) in fetched {
+            let Ok(details) = details_res else {
+                continue;
+            };
+            let anime_id = stack_item.get("animeId").and_then(|v| v.as_i64()).unwrap_or(0);
+            let key = anime_id.to_string();
+            let title = details
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| stack_item.get("title").and_then(|v| v.as_str()))
+                .unwrap_or("Аниме")
+                .to_string();
+            let poster = details
+                .get("poster")
+                .and_then(|p| p.get("card").or_else(|| p.get("big")).or_else(|| p.get("medium")))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| stack_item.get("poster").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string();
+            let status_alias = details
+                .get("anime_status")
+                .and_then(|s| s.get("alias"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let status_title = details
+                .get("anime_status")
+                .and_then(|s| s.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let total_episodes = details
+                .get("episodes")
+                .and_then(|e| e.get("count"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+
+            let mut ep_set: HashSet<String> = HashSet::new();
+            if let Some(Value::Array(videos)) = details.get("videos") {
+                for v in videos {
+                    let s = match v.get("number") {
+                        Some(Value::String(st)) => st.trim().to_string(),
+                        Some(Value::Number(n)) => n.to_string(),
+                        _ => String::new(),
+                    };
+                    if !s.is_empty() {
+                        ep_set.insert(s);
+                    }
+                }
+            }
+            if ep_set.is_empty() {
+                let aired_fallback = details
+                    .get("episodes")
+                    .and_then(|e| e.get("aired"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                for n in 1..=aired_fallback {
+                    ep_set.insert(n.to_string());
+                }
+            }
+            if ep_set.is_empty() {
+                continue;
+            }
+
+            let mut sorted_eps: Vec<String> = ep_set.into_iter().collect();
+            sorted_eps.sort_by(|a, b| {
+                let na = a.parse::<f64>().unwrap_or(0.0);
+                let nb = b.parse::<f64>().unwrap_or(0.0);
+                na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            let aired_count = sorted_eps.len() as i64;
+            let mut watched_count = 0i64;
+            let mut first_unwatched: Option<String> = None;
+
+            for ep in &sorted_eps {
+                if SessionStore::is_episode_completed_in_state(&snapshot, anime_id, ep) {
+                    watched_count += 1;
+                } else if first_unwatched.is_none() {
+                    first_unwatched = Some(ep.clone());
+                }
+            }
+
+            let Some(target_ep) = first_unwatched else {
+                // Every available episode is watched (>= 70%) -> if released, promote & clear from activeStack
+                if status_alias == "released" || (total_episodes > 0 && aired_count >= total_episodes) {
+                    session.mark_all_episodes_watched(&json!({
+                        "animeId": anime_id,
+                        "animeUrl": details.get("anime_url").cloned().unwrap_or(Value::Null),
+                        "title": title,
+                        "poster": poster,
+                        "year": details.get("year").cloned().unwrap_or(Value::Null),
+                        "type": details.get("type").and_then(|t| t.get("shortname")).cloned().unwrap_or(Value::Null),
+                        "rating": details.get("rating").and_then(|r| r.get("average")).cloned().unwrap_or(Value::Null),
+                        "totalEpisodes": total_episodes.max(aired_count),
+                        "episodes": sorted_eps,
+                    }));
+                }
+                continue;
+            };
+
+            let target_resume_time = snapshot
+                .anime_preferences
+                .get(&key)
+                .and_then(|p| p.get("times"))
+                .and_then(|t| t.get(&target_ep))
+                .and_then(|v| v.as_f64())
+                .map(|x| x.floor() as i64)
+                .filter(|&x| x > 3)
+                .unwrap_or(0);
+
+            let latest_ep = sorted_eps.last().cloned().unwrap_or_default();
+            let saved_aired = stack_item
+                .get("airedEpisodes")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let saved_ep_num = stack_item
+                .get("episode")
+                .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))
+                .unwrap_or(1.0);
+            let latest_ep_num = latest_ep.parse::<f64>().unwrap_or(0.0);
+
+            let has_new_release = (saved_aired > 0 && aired_count > saved_aired)
+                || (latest_ep_num > saved_ep_num && status_alias == "ongoing");
+            let updated_at = stack_item.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0);
+
+            results.push(json!({
+                "animeId": anime_id,
+                "title": title,
+                "poster": poster,
+                "status": status_alias,
+                "statusTitle": status_title,
+                "watchedCount": watched_count,
+                "airedCount": aired_count,
+                "totalEpisodes": total_episodes.max(aired_count),
+                "latestEpisode": latest_ep,
+                "targetEpisode": target_ep,
+                "targetResumeTime": target_resume_time,
+                "dubbing": stack_item.get("dubbing").cloned().unwrap_or_else(|| json!("")),
+                "player": stack_item.get("player").cloned().unwrap_or_else(|| json!("")),
+                "hasNewRelease": has_new_release,
+                "updatedAt": updated_at,
+            }));
+        }
+
+        results.sort_by(|a, b| {
+            let na = a.get("hasNewRelease").and_then(|v| v.as_bool()).unwrap_or(false);
+            let nb = b.get("hasNewRelease").and_then(|v| v.as_bool()).unwrap_or(false);
+            if na != nb {
+                return nb.cmp(&na);
+            }
+            let oa = a.get("status").and_then(|v| v.as_str()) == Some("ongoing");
+            let ob = b.get("status").and_then(|v| v.as_str()) == Some("ongoing");
+            if oa != ob {
+                return ob.cmp(&oa);
+            }
+            let ua = a.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ub = b.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0);
+            ub.cmp(&ua)
+        });
+
+        Ok(Value::Array(results))
     }
 }

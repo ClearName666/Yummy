@@ -1,8 +1,8 @@
 [package]
 name = "yummy-oled"
-version = "2.0.0"
+version = "2.1.0-beta.1"
 edition = "2021"
-description = "YummyOLED Native Desktop Anime Client (Rust + WebView2 + WebGPU Anime4K)"
+description = "Yummy Native Desktop Anime Client (Rust + WebView2 + WebGPU Anime4K)"
 authors = ["ClearName666"]
 build = "build.rs"
 
@@ -33,6 +33,8 @@ windows = { version = "0.58", features = [
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
   "Win32_Security",
 ] }
 windows-core = "0.58"

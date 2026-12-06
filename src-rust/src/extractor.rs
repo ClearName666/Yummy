@@ -542,6 +542,10 @@ impl StreamExtractor {
                     .collect()
             })
             .unwrap_or_default();
+        let allow_cross_dub_fallback = payload
+            .get("allowAnyDubbingFallback")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         let target_ep = video_obj
             .and_then(|v| v.get("number"))
@@ -615,70 +619,168 @@ impl StreamExtractor {
             }
         }
 
-        for backup in all_videos
+        for same_dub_other in all_videos
             .iter()
             .filter(|v| {
                 val_to_ep_str(v.get("number").unwrap_or(&Value::Null)) == target_ep && {
                     let u = normalize_embed_url(
                         v.get("iframe_url").and_then(|x| x.as_str()).unwrap_or(""),
                     );
-                    u.contains("kodik")
+                    let dub = normalize_dub_name(
+                        v.get("data")
+                            .and_then(|d| d.get("dubbing"))
+                            .and_then(|s| s.as_str()),
+                    );
+                    !u.is_empty()
+                        && !u.contains("kodik")
                         && !excluded.contains(&u)
-                        && !same_dub_kodik.iter().any(|ex| {
-                            normalize_embed_url(
-                                ex.get("iframe_url").and_then(|x| x.as_str()).unwrap_or(""),
-                            ) == u
-                        })
-                }
-            })
-            .take(3)
-        {
-            let iframe = backup.get("iframe_url").and_then(|x| x.as_str()).unwrap_or("");
-            if let Ok(mut res) = self.extract_from_kodik(iframe).await {
-                res.chosen_url = pick_quality_url(&res.qualities, preferred_quality)
-                    .unwrap_or_else(|| res.best_url.clone());
-                res.used_fallback_balancer = Some(true);
-                res.fallback_dubbing = Some(
-                    backup
-                        .get("data")
-                        .and_then(|d| d.get("dubbing"))
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                );
-                res.source_iframe_url = normalize_embed_url(iframe);
-                return Ok(res);
-            }
-        }
-
-        for backup in all_videos
-            .iter()
-            .filter(|v| {
-                val_to_ep_str(v.get("number").unwrap_or(&Value::Null)) == target_ep && {
-                    let u = normalize_embed_url(
-                        v.get("iframe_url").and_then(|x| x.as_str()).unwrap_or(""),
-                    );
-                    !u.is_empty() && !u.contains("kodik") && !excluded.contains(&u)
+                        && dub == target_dub_norm
                 }
             })
             .take(2)
         {
-            let iframe = backup.get("iframe_url").and_then(|x| x.as_str()).unwrap_or("");
-            if let Some(mut res) = self.extract_from_generic_embed(iframe).await {
-                res.used_fallback_balancer = Some(true);
-                res.fallback_dubbing = Some(
-                    backup
-                        .get("data")
-                        .and_then(|d| d.get("dubbing"))
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                );
+            let iframe = same_dub_other
+                .get("iframe_url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            if let Some(res) = self.extract_from_generic_embed(iframe).await {
                 return Ok(res);
             }
         }
 
-        Err("Не удалось извлечь прямой видеопоток для этой серии (выбранный балансер использует закрытый iframe)".to_string())
+        if allow_cross_dub_fallback {
+            for backup in all_videos
+                .iter()
+                .filter(|v| {
+                    val_to_ep_str(v.get("number").unwrap_or(&Value::Null)) == target_ep && {
+                        let u = normalize_embed_url(
+                            v.get("iframe_url").and_then(|x| x.as_str()).unwrap_or(""),
+                        );
+                        u.contains("kodik")
+                            && !excluded.contains(&u)
+                            && !same_dub_kodik.iter().any(|ex| {
+                                normalize_embed_url(
+                                    ex.get("iframe_url").and_then(|x| x.as_str()).unwrap_or(""),
+                                ) == u
+                            })
+                    }
+                })
+                .take(3)
+            {
+                let iframe = backup.get("iframe_url").and_then(|x| x.as_str()).unwrap_or("");
+                if let Ok(mut res) = self.extract_from_kodik(iframe).await {
+                    res.chosen_url = pick_quality_url(&res.qualities, preferred_quality)
+                        .unwrap_or_else(|| res.best_url.clone());
+                    res.used_fallback_balancer = Some(true);
+                    res.fallback_dubbing = Some(
+                        backup
+                            .get("data")
+                            .and_then(|d| d.get("dubbing"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    );
+                    res.source_iframe_url = normalize_embed_url(iframe);
+                    return Ok(res);
+                }
+            }
+
+            for backup in all_videos
+                .iter()
+                .filter(|v| {
+                    val_to_ep_str(v.get("number").unwrap_or(&Value::Null)) == target_ep && {
+                        let u = normalize_embed_url(
+                            v.get("iframe_url").and_then(|x| x.as_str()).unwrap_or(""),
+                        );
+                        !u.is_empty() && !u.contains("kodik") && !excluded.contains(&u)
+                    }
+                })
+                .take(2)
+            {
+                let iframe = backup.get("iframe_url").and_then(|x| x.as_str()).unwrap_or("");
+                if let Some(mut res) = self.extract_from_generic_embed(iframe).await {
+                    res.used_fallback_balancer = Some(true);
+                    res.fallback_dubbing = Some(
+                        backup
+                            .get("data")
+                            .and_then(|d| d.get("dubbing"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    );
+                    return Ok(res);
+                }
+            }
+        }
+
+        Err("Не удалось извлечь прямой видеопоток для выбранной озвучки (используем встроенный веб-плеер)".to_string())
+    }
+
+    async fn fetch_kodik_inline_skips(&self, raw_embed_url: &str) -> Option<EpisodeSkips> {
+        let embed_url = normalize_embed_url(raw_embed_url);
+        if embed_url.is_empty() || !embed_url.to_ascii_lowercase().contains("kodik") {
+            return None;
+        }
+        validate_upstream_url(&embed_url).ok()?;
+        let r1 = self
+            .client
+            .get(&embed_url)
+            .header("Referer", "https://old.yummyani.me/")
+            .timeout(Duration::from_millis(3200))
+            .send()
+            .await
+            .ok()?;
+        if !r1.status().is_success() {
+            return None;
+        }
+        let cookies: String = r1
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|c| c.split(';').next())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut page_html = r1.text().await.ok()?;
+        if !page_html.contains("vInfo.id") {
+            static RE_INNER_JS: OnceLock<Regex> = OnceLock::new();
+            static RE_INNER_TAG: OnceLock<Regex> = OnceLock::new();
+            let re1 =
+                RE_INNER_JS.get_or_init(|| Regex::new(r#"iframe\.src\s*=\s*"([^"]+)""#).unwrap());
+            let re2 =
+                RE_INNER_TAG.get_or_init(|| Regex::new(r#"<iframe[^>]+src="([^"]+)""#).unwrap());
+            let inner = re1
+                .captures(&page_html)
+                .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
+                .or_else(|| {
+                    re2.captures(&page_html)
+                        .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
+                });
+            if let Some(inner_src) = inner {
+                let norm_inner = normalize_embed_url(&inner_src);
+                if validate_upstream_url(&norm_inner).is_ok() {
+                    let mut req = self
+                        .client
+                        .get(&norm_inner)
+                        .header("Referer", &embed_url)
+                        .timeout(Duration::from_millis(3200));
+                    if !cookies.is_empty() {
+                        req = req.header("Cookie", &cookies);
+                    }
+                    if let Ok(r_inner) = req.send().await {
+                        if let Ok(t) = r_inner.text().await {
+                            page_html = t;
+                        }
+                    }
+                }
+            }
+        }
+        static RE_SKIP: OnceLock<Regex> = OnceLock::new();
+        RE_SKIP
+            .get_or_init(|| Regex::new(r#"parseSkipButtons?\(\s*"([^"]+)""#).unwrap())
+            .captures(&page_html)
+            .and_then(|c| c.get(1).map(|m| m.as_str()))
+            .map(parse_kodik_inline_skips)
     }
 
     pub async fn resolve_episode_skips(&self, payload: &Value) -> EpisodeSkips {
@@ -788,20 +890,62 @@ impl StreamExtractor {
         }
 
         if let Some(cached) = self.skip_cache.lock().get(&cache_key).cloned() {
-            let has_yummy_op = opening.is_some();
+            let merged_op = opening.or(cached.opening);
+            let merged_ed = ending.or(cached.ending);
             return EpisodeSkips {
-                opening: opening.or(cached.opening),
-                ending: ending.or(cached.ending),
-                source: if has_yummy_op {
-                    Some("yummy".to_string())
+                source: if merged_op.is_some() {
+                    cached.source.or_else(|| Some("yummy".to_string()))
                 } else {
                     cached.source
                 },
+                opening: merged_op,
+                ending: merged_ed,
             };
         }
 
+        let mut source_tag = if opening.is_some() || ending.is_some() {
+            "yummy"
+        } else {
+            "fallback"
+        };
+
+        if opening.is_none() {
+            let kodik_url = video_obj
+                .and_then(|v| v.get("iframe_url").and_then(|u| u.as_str()))
+                .filter(|u| u.to_ascii_lowercase().contains("kodik"))
+                .map(str::to_string)
+                .or_else(|| {
+                    payload
+                        .get("allVideos")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find_map(|v| {
+                                if val_to_ep_str(v.get("number").unwrap_or(&Value::Null)) != episode
+                                {
+                                    return None;
+                                }
+                                v.get("iframe_url")
+                                    .and_then(|u| u.as_str())
+                                    .filter(|u| u.to_ascii_lowercase().contains("kodik"))
+                                    .map(str::to_string)
+                            })
+                        })
+                });
+            if let Some(k_url) = kodik_url {
+                if let Some(k_skips) = self.fetch_kodik_inline_skips(&k_url).await {
+                    if opening.is_none() && k_skips.opening.is_some() {
+                        opening = k_skips.opening;
+                        source_tag = "kodik";
+                    }
+                    if ending.is_none() && k_skips.ending.is_some() {
+                        ending = k_skips.ending;
+                    }
+                }
+            }
+        }
+
         let numeric_ep = episode.parse::<i64>().unwrap_or(0);
-        if mal_id > 0 && numeric_ep > 0 {
+        if (opening.is_none() || ending.is_none()) && mal_id > 0 && numeric_ep > 0 {
             let aniskip_url = format!(
                 "https://api.aniskip.com/v2/skip-times/{mal_id}/{numeric_ep}?types[]=op&types[]=ed&episodeLength=0"
             );
@@ -834,10 +978,14 @@ impl StreamExtractor {
                                             };
                                             match item.get("skipType").and_then(|t| t.as_str()) {
                                                 Some("op") if opening.is_none() => {
-                                                    opening = Some(range)
+                                                    opening = Some(range);
+                                                    source_tag = "aniskip";
                                                 }
                                                 Some("ed") if ending.is_none() => {
-                                                    ending = Some(range)
+                                                    ending = Some(range);
+                                                    if source_tag == "fallback" {
+                                                        source_tag = "aniskip";
+                                                    }
                                                 }
                                                 _ => {}
                                             }
@@ -852,17 +1000,13 @@ impl StreamExtractor {
         }
 
         let result = EpisodeSkips {
-            source: Some(if opening.is_some() || ending.is_some() {
-                "aniskip".to_string()
-            } else {
-                "fallback".to_string()
-            }),
+            source: Some(source_tag.to_string()),
             opening,
             ending,
         };
-        {
+        if result.opening.is_some() || result.ending.is_some() {
             let mut cache = self.skip_cache.lock();
-            if cache.len() >= 512 {
+            if cache.len() >= 256 {
                 cache.clear();
             }
             cache.insert(cache_key, result.clone());

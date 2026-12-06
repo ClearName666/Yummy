@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub const EPISODE_WATCHED_THRESHOLD: f64 = 0.70;
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -97,6 +99,8 @@ pub struct AppSettings {
     pub ai_preset_mode: String,
     #[serde(rename = "gpuUpscaleMode")]
     pub gpu_upscale_mode: String,
+    #[serde(rename = "aiEnabled")]
+    pub ai_enabled: bool,
     #[serde(rename = "lastDownloadDir")]
     pub last_download_dir: String,
     #[serde(rename = "catalogView")]
@@ -119,6 +123,7 @@ impl Default for AppSettings {
             auto_skip_ending: false,
             ai_preset_mode: "recommended".to_string(),
             gpu_upscale_mode: "anime4k-mode-a".to_string(),
+            ai_enabled: false,
             last_download_dir: String::new(),
             catalog_view: "grid".to_string(),
             always_on_top: false,
@@ -440,6 +445,39 @@ impl SessionStore {
         merged
     }
 
+    fn remove_from_stack_inner(state: &mut SessionState, anime_id: i64) {
+        state
+            .active_stack
+            .retain(|item| val_i64(item.get("animeId")) != anime_id);
+        if val_i64(state.last_session.get("animeId")) == anime_id {
+            state.last_session = state.active_stack.first().cloned().unwrap_or(Value::Null);
+        }
+    }
+
+    pub fn is_episode_completed_in_state(state: &SessionState, anime_id: i64, ep: &str) -> bool {
+        let key = anime_id.to_string();
+        if state
+            .watched_episodes
+            .get(&key)
+            .map(|list| list.iter().any(|x| x == ep))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if let Some(pref) = state.anime_preferences.get(&key) {
+            let t = val_f64(pref.get("times").and_then(|m| m.get(ep)));
+            let d = val_f64(pref.get("durations").and_then(|m| m.get(ep)));
+            if d >= 120.0 && (t / d) >= EPISODE_WATCHED_THRESHOLD {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn get_state_typed_snapshot(&self) -> SessionState {
+        self.state.lock().clone()
+    }
+
     fn upsert_watched_inner(state: &mut SessionState, item: &Value) {
         let anime_id = val_i64(item.get("animeId"));
         if anime_id <= 0 {
@@ -508,6 +546,7 @@ impl SessionStore {
             state.watched_anime.remove(idx);
         }
         state.watched_anime.insert(0, Value::Object(merged_obj));
+        Self::remove_from_stack_inner(state, anime_id);
     }
 
     fn evaluate_auto_watched_inner(state: &mut SessionState, anime_id: i64, extra_meta: &Value) -> bool {
@@ -937,7 +976,7 @@ impl SessionStore {
                 durations.insert(ep.clone(), json!(duration));
             }
 
-            if duration >= 120 && (current_time as f64) / (duration as f64) >= 0.86 {
+            if duration >= 120 && (current_time as f64) / (duration as f64) >= EPISODE_WATCHED_THRESHOLD {
                 let w_list = guard.watched_episodes.entry(key.clone()).or_default();
                 if !w_list.contains(&ep) {
                     w_list.push(ep.clone());
@@ -970,95 +1009,99 @@ impl SessionStore {
                 .anime_preferences
                 .insert(key.clone(), Value::Object(next_pref_obj));
 
-            Self::evaluate_auto_watched_inner(&mut guard, anime_id, payload);
-
-            guard.last_session = json!({
-                "animeId": anime_id,
-                "animeUrl": val_str(payload.get("animeUrl")),
-                "title": val_str(payload.get("title")),
-                "poster": val_str(payload.get("poster")),
-                "year": val_truthy_keep(payload.get("year"), None),
-                "type": val_str(payload.get("type")),
-                "totalEpisodes": val_i64(payload.get("totalEpisodes")).max(0),
-                "airedEpisodes": val_i64(payload.get("airedEpisodes")).max(0),
-                "episode": ep,
-                "videoId": val_truthy_keep(payload.get("videoId"), None),
-                "dubbing": dubbing,
-                "player": player,
-                "iframeUrl": val_str(payload.get("iframeUrl")),
-                "currentTime": saved_ep_time,
-                "duration": saved_ep_dur,
-                "updatedAt": now,
-            });
-
-            let existing_idx = guard
-                .active_stack
-                .iter()
-                .position(|item| val_i64(item.get("animeId")) == anime_id);
+            let auto_completed = Self::evaluate_auto_watched_inner(&mut guard, anime_id, payload);
             let force_stack = payload.get("forceStack").and_then(|v| v.as_bool()).unwrap_or(false);
-            let from_playback = payload.get("fromPlayback").and_then(|v| v.as_bool()).unwrap_or(false);
-            let should_be_in_stack = existing_idx.is_some()
-                || force_stack
-                || (guard.settings.auto_add_watching_to_stack && from_playback);
 
-            if should_be_in_stack {
-                let prev_item = existing_idx
-                    .map(|idx| guard.active_stack[idx].clone())
-                    .unwrap_or_else(|| json!({}));
-                let pinned = payload
-                    .get("pinned")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or_else(|| prev_item.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false));
-                let added_at = {
-                    let p = val_i64(prev_item.get("addedAt"));
-                    if p > 0 { p as u64 } else { now }
-                };
-                let total_eps = {
-                    let t = val_i64(payload.get("totalEpisodes"));
-                    if t > 0 { t } else { val_i64(prev_item.get("totalEpisodes")).max(0) }
-                };
-                let aired_eps = {
-                    let a = val_i64(payload.get("airedEpisodes"));
-                    if a > 0 { a } else { val_i64(prev_item.get("airedEpisodes")).max(0) }
-                };
-                let dur_final = if saved_ep_dur > 0 {
-                    saved_ep_dur
-                } else {
-                    val_i64(prev_item.get("duration")).max(0)
-                };
-                let default_title = format!("Аниме #{anime_id}");
-                let mut item_obj = prev_item.as_object().cloned().unwrap_or_default();
-                let patch_item = json!({
+            if auto_completed && !force_stack {
+                Self::remove_from_stack_inner(&mut guard, anime_id);
+            } else {
+                guard.last_session = json!({
                     "animeId": anime_id,
-                    "animeUrl": val_non_empty_str(payload.get("animeUrl"), prev_item.get("animeUrl"), ""),
-                    "title": val_non_empty_str(payload.get("title"), prev_item.get("title"), &default_title),
-                    "poster": val_non_empty_str(payload.get("poster"), prev_item.get("poster"), ""),
-                    "year": val_truthy_keep(payload.get("year"), prev_item.get("year")),
-                    "type": val_non_empty_str(payload.get("type"), prev_item.get("type"), ""),
-                    "rating": val_truthy_keep(payload.get("rating"), prev_item.get("rating")),
-                    "totalEpisodes": total_eps,
-                    "airedEpisodes": aired_eps,
+                    "animeUrl": val_str(payload.get("animeUrl")),
+                    "title": val_str(payload.get("title")),
+                    "poster": val_str(payload.get("poster")),
+                    "year": val_truthy_keep(payload.get("year"), None),
+                    "type": val_str(payload.get("type")),
+                    "totalEpisodes": val_i64(payload.get("totalEpisodes")).max(0),
+                    "airedEpisodes": val_i64(payload.get("airedEpisodes")).max(0),
                     "episode": ep,
-                    "videoId": val_truthy_keep(payload.get("videoId"), prev_item.get("videoId")),
-                    "dubbing": if !dubbing.is_empty() { dubbing } else { val_str(prev_item.get("dubbing")) },
-                    "player": if !player.is_empty() { player } else { val_str(prev_item.get("player")) },
-                    "iframeUrl": val_non_empty_str(payload.get("iframeUrl"), prev_item.get("iframeUrl"), ""),
+                    "videoId": val_truthy_keep(payload.get("videoId"), None),
+                    "dubbing": dubbing,
+                    "player": player,
+                    "iframeUrl": val_str(payload.get("iframeUrl")),
                     "currentTime": saved_ep_time,
-                    "duration": dur_final,
-                    "pinned": pinned,
-                    "addedAt": added_at,
+                    "duration": saved_ep_dur,
                     "updatedAt": now,
                 });
-                if let Some(po) = patch_item.as_object() {
-                    for (k, v) in po {
-                        item_obj.insert(k.clone(), v.clone());
+
+                let existing_idx = guard
+                    .active_stack
+                    .iter()
+                    .position(|item| val_i64(item.get("animeId")) == anime_id);
+                let from_playback = payload.get("fromPlayback").and_then(|v| v.as_bool()).unwrap_or(false);
+                let should_be_in_stack = existing_idx.is_some()
+                    || force_stack
+                    || (guard.settings.auto_add_watching_to_stack && from_playback);
+
+                if should_be_in_stack {
+                    let prev_item = existing_idx
+                        .map(|idx| guard.active_stack[idx].clone())
+                        .unwrap_or_else(|| json!({}));
+                    let pinned = payload
+                        .get("pinned")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or_else(|| prev_item.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false));
+                    let added_at = {
+                        let p = val_i64(prev_item.get("addedAt"));
+                        if p > 0 { p as u64 } else { now }
+                    };
+                    let total_eps = {
+                        let t = val_i64(payload.get("totalEpisodes"));
+                        if t > 0 { t } else { val_i64(prev_item.get("totalEpisodes")).max(0) }
+                    };
+                    let aired_eps = {
+                        let a = val_i64(payload.get("airedEpisodes"));
+                        if a > 0 { a } else { val_i64(prev_item.get("airedEpisodes")).max(0) }
+                    };
+                    let dur_final = if saved_ep_dur > 0 {
+                        saved_ep_dur
+                    } else {
+                        val_i64(prev_item.get("duration")).max(0)
+                    };
+                    let default_title = format!("Аниме #{anime_id}");
+                    let mut item_obj = prev_item.as_object().cloned().unwrap_or_default();
+                    let patch_item = json!({
+                        "animeId": anime_id,
+                        "animeUrl": val_non_empty_str(payload.get("animeUrl"), prev_item.get("animeUrl"), ""),
+                        "title": val_non_empty_str(payload.get("title"), prev_item.get("title"), &default_title),
+                        "poster": val_non_empty_str(payload.get("poster"), prev_item.get("poster"), ""),
+                        "year": val_truthy_keep(payload.get("year"), prev_item.get("year")),
+                        "type": val_non_empty_str(payload.get("type"), prev_item.get("type"), ""),
+                        "rating": val_truthy_keep(payload.get("rating"), prev_item.get("rating")),
+                        "totalEpisodes": total_eps,
+                        "airedEpisodes": aired_eps,
+                        "episode": ep,
+                        "videoId": val_truthy_keep(payload.get("videoId"), prev_item.get("videoId")),
+                        "dubbing": if !dubbing.is_empty() { dubbing } else { val_str(prev_item.get("dubbing")) },
+                        "player": if !player.is_empty() { player } else { val_str(prev_item.get("player")) },
+                        "iframeUrl": val_non_empty_str(payload.get("iframeUrl"), prev_item.get("iframeUrl"), ""),
+                        "currentTime": saved_ep_time,
+                        "duration": dur_final,
+                        "pinned": pinned,
+                        "addedAt": added_at,
+                        "updatedAt": now,
+                    });
+                    if let Some(po) = patch_item.as_object() {
+                        for (k, v) in po {
+                            item_obj.insert(k.clone(), v.clone());
+                        }
                     }
+                    if let Some(idx) = existing_idx {
+                        guard.active_stack.remove(idx);
+                    }
+                    guard.active_stack.insert(0, Value::Object(item_obj));
+                    Self::sort_stack_inner(&mut guard.active_stack);
                 }
-                if let Some(idx) = existing_idx {
-                    guard.active_stack.remove(idx);
-                }
-                guard.active_stack.insert(0, Value::Object(item_obj));
-                Self::sort_stack_inner(&mut guard.active_stack);
             }
         }
 
@@ -1296,12 +1339,39 @@ mod tests {
         }));
         assert_eq!(st_ongoing["watchedAnime"].as_array().unwrap().len(), 0);
 
-        // 3. Checking remaining episodes 2 & 3 of released 777 promotes it with source = "auto"
+        // 3. Checking remaining episodes 2 & 3 of released 777 promotes it AND removes from activeStack!
         store.record_episode_checked(777, "2", &json!({ "availableEpisodes": ["1", "2", "3"] }));
         let st_done = store.record_episode_checked(777, "3", &json!({ "availableEpisodes": ["1", "2", "3"] }));
         assert_eq!(st_done["watchedAnime"].as_array().unwrap().len(), 1);
         assert_eq!(st_done["watchedAnime"][0]["animeId"], json!(777));
         assert_eq!(st_done["watchedAnime"][0]["source"], json!("auto"));
+        assert!(!st_done["activeStack"].as_array().unwrap().iter().any(|x| x["animeId"] == json!(777)));
+
+        // 4. 70% episode threshold & aiEnabled persistence
+        let st_64 = store.update_progress(&json!({
+            "animeId": 779,
+            "title": "Порог 70%",
+            "episode": "1",
+            "currentTime": 900,
+            "duration": 1400,
+            "totalEpisodes": 2,
+            "availableEpisodes": ["1", "2"],
+            "status": "released",
+            "fromPlayback": true
+        }));
+        assert!(!st_64["watchedEpisodes"]["779"].as_array().map(|a| a.contains(&json!("1"))).unwrap_or(false));
+        let st_71 = store.update_progress(&json!({
+            "animeId": 779,
+            "episode": "1",
+            "currentTime": 1000,
+            "duration": 1400,
+            "fromPlayback": true
+        }));
+        assert!(st_71["watchedEpisodes"]["779"].as_array().unwrap().contains(&json!("1")));
+
+        store.update_settings(&json!({ "aiEnabled": true }));
+        let reloaded = SessionStore::new(&dir);
+        assert_eq!(reloaded.get_settings().ai_enabled, true);
 
         let _ = fs::remove_dir_all(&dir);
     }

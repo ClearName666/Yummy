@@ -4,15 +4,22 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
+use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, IShellLinkW, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, SetClassLongPtrW, SetWindowPos, GCLP_HBRBACKGROUND, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
 /// Enumerates DXGI hardware adapters (preferring dedicated VRAM >= 2 GB discrete GPUs)
@@ -345,4 +352,105 @@ fn decode_bmp_ico_best_entry(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
         }
     }
     Some((rgba, width, height))
+}
+
+/// Configures pure-black Win32 class background and dark DWM chrome so uncovered areas never flash white.
+pub fn init_pure_black_window_chrome(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let black_brush = GetStockObject(BLACK_BRUSH);
+        if !black_brush.0.is_null() {
+            SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, black_brush.0 as isize);
+        }
+        let dark_mode: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(20), // DWMWA_USE_IMMERSIVE_DARK_MODE
+            &dark_mode as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let black_caption: u32 = 0x0000_0000;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(35), // DWMWA_CAPTION_COLOR
+            &black_caption as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+/// Removes DWM window borders/rounded corners in fullscreen/maximized modes and syncs WebView2
+/// controller bounds directly to `GetClientRect` so bottom white strips or stale borders never appear.
+pub fn sync_fullscreen_chrome_and_webview_bounds(
+    hwnd_raw: isize,
+    is_fullscreen: bool,
+    is_maximized: bool,
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    flush_frame: bool,
+) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let flat_surface = is_fullscreen || is_maximized;
+        // DWMWA_WINDOW_CORNER_PREFERENCE (33): 1 = DWMWCP_DONOTROUND, 2 = DWMWCP_ROUND
+        let corner_pref: u32 = if flat_surface { 1 } else { 2 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33),
+            &corner_pref as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        // DWMWA_BORDER_COLOR (34): 0xFFFFFFFE = DWMWA_COLOR_NONE
+        let border_color: u32 = if flat_surface { 0xFFFF_FFFE } else { 0x0018_1212 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(34),
+            &border_color as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        if flush_frame {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc).is_ok() {
+            let w = (rc.right - rc.left).max(1);
+            let h = (rc.bottom - rc.top).max(1);
+            let _ = controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            });
+            let mut wv_hwnd = HWND::default();
+            if controller.ParentWindow(&mut wv_hwnd).is_ok()
+                && !wv_hwnd.0.is_null()
+                && wv_hwnd != hwnd
+            {
+                let _ = SetWindowPos(
+                    wv_hwnd,
+                    HWND::default(),
+                    0,
+                    0,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+        }
+    }
 }

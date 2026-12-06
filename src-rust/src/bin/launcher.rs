@@ -42,7 +42,7 @@ fn main() {
 
     let Some(target_exe) = candidates.iter().find(|p| p.exists()).cloned() else {
         show_error(
-            "YummyOLED — Ошибка запуска",
+            "Yummy — Ошибка запуска",
             &format!(
                 "Не найден исполняемый файл приложения:\n{}\n\nВыполните сборку: npm run build:exe",
                 candidates[0].display()
@@ -86,8 +86,8 @@ fn main() {
         .spawn()
     {
         show_error(
-            "YummyOLED — Ошибка запуска",
-            &format!("Не удалось запустить YummyOLED:\n{err}"),
+            "Yummy — Ошибка запуска",
+            &format!("Не удалось запустить Yummy:\n{err}"),
         );
         std::process::exit(1);
     }

@@ -1589,15 +1589,25 @@ body.cinema-mode .player-stage {
   left: 4px;
   right: 4px;
   bottom: 3px;
-  height: 2.5px;
-  background: rgba(255, 255, 255, 0.12);
+  height: 3.5px;
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 99px;
   overflow: hidden;
+  pointer-events: none;
 }
 .ep-progress-bar span {
   display: block;
   height: 100%;
+  background: var(--accent);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+.ep-progress-bar.ep-bar-done span {
   background: var(--emerald);
+}
+.player-pills .btn-obsidian.other-dub-pill {
+  opacity: 0.56;
+  border-style: dashed;
 }
 
 /* Viewing order */
@@ -1860,7 +1870,12 @@ body.cinema-mode .player-stage {
   z-index: 20;
 }
 .native-player-wrap.hud-idle .native-hud {
-  opacity: 0;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.native-player-wrap.hud-idle .hud-top-row,
+.native-player-wrap.hud-idle .hud-bottom-dock {
+  pointer-events: none !important;
 }
 .native-player-wrap.hud-idle {
   cursor: none;
@@ -2310,7 +2325,107 @@ body.cinema-mode .player-stage {
   }
 }
 
+/* Top-of-Home Stack New/Unwatched Episodes Strip */
+.stack-updates-banner {
+  background: linear-gradient(135deg, rgba(255, 42, 95, 0.08), rgba(16, 16, 26, 0.96));
+  border: 1px solid rgba(255, 42, 95, 0.26);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  margin-bottom: 20px;
+}
+.compact-header {
+  margin-bottom: 12px;
+}
+.stack-updates-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+.stack-update-pill-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #08080e;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-md);
+  padding: 10px;
+  cursor: pointer;
+  transition: border-color 0.18s var(--ease-out), transform 0.18s var(--ease-out), background 0.18s;
+}
+.stack-update-pill-card:hover {
+  border-color: var(--accent);
+  background: #0e0e18;
+  transform: translateY(-1px);
+}
+.stack-update-pill-card.has-new {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.stack-update-thumb {
+  width: 52px;
+  height: 72px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: #12121a;
+}
+.stack-update-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stack-update-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stack-update-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.stack-update-badge-new {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  border-radius: 99px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.stack-update-cta {
+  margin-top: 2px;
+  align-self: flex-start;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: var(--radius-pill);
+  padding: 4px 11px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 /* Persistent Fullscreen Stage Lock (Never exits between episodes!) */
+html:has(body.stage-fullscreen),
+body.stage-fullscreen {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  outline: 0 !important;
+  background: #000000 !important;
+  overflow: hidden !important;
+}
+body.stage-fullscreen #__yummyResizeZones {
+  display: none !important;
+}
 body.stage-fullscreen #titlebar,
 body.stage-fullscreen .nav-rail,
 body.stage-fullscreen .stack-drawer,
@@ -2325,10 +2440,16 @@ body.stage-fullscreen #similarAnimeSection {
   display: none !important;
 }
 body.stage-fullscreen .app-shell {
+  width: 100vw !important;
   height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
 }
 body.stage-fullscreen .viewport {
   padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
   overflow: hidden !important;
 }
 body.stage-fullscreen .player-workbench {
@@ -2336,16 +2457,42 @@ body.stage-fullscreen .player-workbench {
   margin: 0 !important;
   border: none !important;
   border-radius: 0 !important;
+  background: #000000 !important;
 }
 body.stage-fullscreen .player-stage {
   position: fixed !important;
   inset: 0 !important;
   width: 100vw !important;
   height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
   aspect-ratio: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
   border: none !important;
+  outline: none !important;
   border-radius: 0 !important;
+  box-shadow: none !important;
+  background: #000000 !important;
   z-index: 850 !important;
+}
+body.stage-fullscreen #nativePlayerWrap,
+body.stage-fullscreen #nativeVideoEl,
+body.stage-fullscreen #gpuRenderCanvas,
+body.stage-fullscreen #animePlayerIframe {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  outline: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: #000000 !important;
 }
 
 /* ==================== CENTERED SETTINGS & DOWNLOADS ==================== */

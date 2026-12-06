@@ -79,8 +79,8 @@ async function buildInstaller() {
     { stdio: 'inherit' }
   );
 
-  // 4. Assemble single-file self-extracting YummyOLED-Setup-<version>.exe
-  const outSetupExe = path.join(releaseDir, `YummyOLED-Setup-${version}.exe`);
+  // 4. Assemble single-file self-extracting Yummy-Setup-<version>.exe
+  const outSetupExe = path.join(releaseDir, `Yummy-Setup-${version}.exe`);
   console.log('[4/4] Assembling single-file Setup executable ->', outSetupExe);
 
   const stubStat = fs.statSync(setupStubExe);
@@ -117,7 +117,7 @@ async function buildInstaller() {
   });
   const sha256 = hash.digest('hex');
   const sumsFile = path.join(releaseDir, 'SHA256SUMS.txt');
-  fs.writeFileSync(sumsFile, `${sha256}  YummyOLED-Setup-${version}.exe\n`, 'utf-8');
+  fs.writeFileSync(sumsFile, `${sha256}  Yummy-Setup-${version}.exe\n`, 'utf-8');
 
   const sizeMb = (fs.statSync(outSetupExe).size / (1024 * 1024)).toFixed(2);
   console.log(`SUCCESS! Built ${outSetupExe} (${sizeMb} MB) | SHA256: ${sha256}`);

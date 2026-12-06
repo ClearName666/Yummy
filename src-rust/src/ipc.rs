@@ -31,6 +31,7 @@ pub enum WindowCmd {
     AcceleratorEscape,
     AcceleratorF11,
     ShowMainWindow,
+    SyncWebViewBounds,
 }
 
 #[derive(Debug)]
@@ -202,6 +203,7 @@ pub async fn dispatch_command(svc: Arc<AppServices>, cmd: String, args: Vec<Valu
             svc.api.get_smart_recommendations(&ids).await
         }
         "api:getSchedule" => svc.api.get_schedule().await,
+        "api:getStackUpdates" => svc.api.get_stack_updates(&svc.session).await,
 
         // Direct Stream, Skips & GPU (3)
         "stream:resolve" => {
@@ -355,7 +357,11 @@ pub async fn dispatch_command(svc: Arc<AppServices>, cmd: String, args: Vec<Valu
         "os:createDesktopShortcut" => {
             let desktop = win_os::resolve_desktop_dir()
                 .ok_or_else(|| "Не удалось определить папку Рабочего стола".to_string())?;
-            let shortcut_path = desktop.join("YummyOLED.lnk");
+            let old_shortcut = desktop.join("YummyOLED.lnk");
+            if old_shortcut.exists() {
+                let _ = std::fs::remove_file(&old_shortcut);
+            }
+            let shortcut_path = desktop.join("Yummy.lnk");
             let candidate_root = svc.base_dir.join("YummyAnime.exe");
             let target_exe = if candidate_root.exists() {
                 candidate_root
@@ -371,7 +377,7 @@ pub async fn dispatch_command(svc: Arc<AppServices>, cmd: String, args: Vec<Valu
                 &target_exe,
                 &work_dir,
                 &svc.icon_path,
-                "YummyOLED — Anime Desktop Client (old.yummyani.me)",
+                "Yummy — Anime Desktop Client (old.yummyani.me)",
             )
             .is_ok();
             Ok(json!({

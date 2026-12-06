@@ -15,25 +15,35 @@ use std::time::Duration;
 
 const GITHUB_OWNER: &str = "ClearName666";
 const GITHUB_REPO: &str = "Yummy";
+const RELEASES_LIST_API: &str = "https://api.github.com/repos/ClearName666/Yummy/releases?per_page=8";
 const RELEASES_LATEST_API: &str = "https://api.github.com/repos/ClearName666/Yummy/releases/latest";
 pub const REPO_URL: &str = "https://github.com/ClearName666/Yummy";
 
-pub fn parse_version_parts(ver_str: &str) -> Vec<u32> {
-    let cleaned = ver_str
+pub fn parse_semver_parts(ver_str: &str) -> (Vec<u32>, Option<String>) {
+    let trimmed = ver_str
         .trim()
         .trim_start_matches(['v', 'V'])
-        .split('-')
+        .split('+')
         .next()
         .unwrap_or("0.0.0");
-    cleaned
+    let (core_raw, pre_raw) = match trimmed.split_once('-') {
+        Some((c, p)) if !p.trim().is_empty() => (c, Some(p.trim().to_string())),
+        _ => (trimmed, None),
+    };
+    let core = core_raw
         .split('.')
         .map(|x| x.parse::<u32>().unwrap_or(0))
-        .collect()
+        .collect();
+    (core, pre_raw)
+}
+
+pub fn parse_version_parts(ver_str: &str) -> Vec<u32> {
+    parse_semver_parts(ver_str).0
 }
 
 pub fn compare_semver(a: &str, b: &str) -> CmpOrdering {
-    let pa = parse_version_parts(a);
-    let pb = parse_version_parts(b);
+    let (pa, pre_a) = parse_semver_parts(a);
+    let (pb, pre_b) = parse_semver_parts(b);
     let len = pa.len().max(pb.len()).max(3);
     for i in 0..len {
         let va = pa.get(i).copied().unwrap_or(0);
@@ -43,7 +53,33 @@ pub fn compare_semver(a: &str, b: &str) -> CmpOrdering {
             non_eq => return non_eq,
         }
     }
-    CmpOrdering::Equal
+    match (pre_a.as_deref(), pre_b.as_deref()) {
+        (None, None) => CmpOrdering::Equal,
+        (None, Some(_)) => CmpOrdering::Greater,
+        (Some(_), None) => CmpOrdering::Less,
+        (Some(sa), Some(sb)) => {
+            let ta: Vec<&str> = sa.split(['.', '-']).filter(|s| !s.is_empty()).collect();
+            let tb: Vec<&str> = sb.split(['.', '-']).filter(|s| !s.is_empty()).collect();
+            let max_t = ta.len().max(tb.len());
+            for i in 0..max_t {
+                match (ta.get(i), tb.get(i)) {
+                    (None, None) => return CmpOrdering::Equal,
+                    (None, Some(_)) => return CmpOrdering::Less,
+                    (Some(_), None) => return CmpOrdering::Greater,
+                    (Some(xa), Some(xb)) => {
+                        let ord = match (xa.parse::<u64>(), xb.parse::<u64>()) {
+                            (Ok(na), Ok(nb)) => na.cmp(&nb),
+                            _ => xa.to_ascii_lowercase().cmp(&xb.to_ascii_lowercase()),
+                        };
+                        if ord != CmpOrdering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
+            CmpOrdering::Equal
+        }
+    }
 }
 
 pub fn select_setup_asset(assets: &[Value]) -> Option<&Value> {
@@ -140,46 +176,99 @@ impl UpdaterService {
     }
 
     pub async fn check_for_updates(&self) -> Value {
-        let resp = match self
+        let ua = format!("Yummy-Updater/{}", self.current_version);
+        let mut chosen_release: Option<Value> = None;
+
+        if let Ok(list_resp) = self
             .client
-            .get(RELEASES_LATEST_API)
+            .get(RELEASES_LIST_API)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", format!("YummyOLED-Updater/{}", self.current_version))
+            .header("User-Agent", &ua)
             .send()
             .await
         {
-            Ok(r) => r,
-            Err(err) => {
+            if list_resp.status().is_success() {
+                if let Ok(Value::Array(items)) = list_resp.json::<Value>().await {
+                    let mut best: Option<(String, Value)> = None;
+                    for rel in items {
+                        if rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            continue;
+                        }
+                        let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) else {
+                            continue;
+                        };
+                        if select_setup_asset(assets).is_none() {
+                            continue;
+                        }
+                        let tag = rel
+                            .get("tag_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim_start_matches(['v', 'V'])
+                            .to_string();
+                        if tag.is_empty() {
+                            continue;
+                        }
+                        let replace = match &best {
+                            None => true,
+                            Some((cur_tag, _)) => {
+                                compare_semver(&tag, cur_tag) == CmpOrdering::Greater
+                            }
+                        };
+                        if replace {
+                            best = Some((tag, rel));
+                        }
+                    }
+                    chosen_release = best.map(|(_, r)| r);
+                }
+            }
+        }
+
+        let release = if let Some(rel) = chosen_release {
+            rel
+        } else {
+            let resp = match self
+                .client
+                .get(RELEASES_LATEST_API)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", &ua)
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    return json!({
+                        "checked": false,
+                        "updateAvailable": false,
+                        "currentVersion": self.current_version,
+                        "latestVersion": self.current_version,
+                        "repoUrl": REPO_URL,
+                        "error": err.to_string(),
+                    });
+                }
+            };
+
+            if !resp.status().is_success() {
+                return json!({
+                    "checked": true,
+                    "updateAvailable": false,
+                    "currentVersion": self.current_version,
+                    "latestVersion": self.current_version,
+                    "repoUrl": REPO_URL,
+                });
+            }
+
+            let Ok(rel) = resp.json::<Value>().await else {
                 return json!({
                     "checked": false,
                     "updateAvailable": false,
                     "currentVersion": self.current_version,
                     "latestVersion": self.current_version,
                     "repoUrl": REPO_URL,
-                    "error": err.to_string(),
+                    "error": "Invalid GitHub release JSON",
                 });
-            }
-        };
-
-        if !resp.status().is_success() {
-            return json!({
-                "checked": true,
-                "updateAvailable": false,
-                "currentVersion": self.current_version,
-                "latestVersion": self.current_version,
-                "repoUrl": REPO_URL,
-            });
-        }
-
-        let Ok(release) = resp.json::<Value>().await else {
-            return json!({
-                "checked": false,
-                "updateAvailable": false,
-                "currentVersion": self.current_version,
-                "latestVersion": self.current_version,
-                "repoUrl": REPO_URL,
-                "error": "Invalid GitHub release JSON",
-            });
+            };
+            rel
         };
 
         let latest_version = release
@@ -203,7 +292,7 @@ impl UpdaterService {
             .and_then(|a| a.get("name"))
             .and_then(|v| v.as_str())
             .map(str::to_string)
-            .unwrap_or_else(|| format!("YummyOLED-Setup-{latest_version}.exe"));
+            .unwrap_or_else(|| format!("Yummy-Setup-{latest_version}.exe"));
         let asset_size = setup_asset
             .and_then(|a| a.get("size"))
             .and_then(|v| v.as_u64())
@@ -303,7 +392,7 @@ impl UpdaterService {
 
         let raw_asset = info
             .asset_name
-            .unwrap_or_else(|| "YummyOLED-Setup.exe".to_string());
+            .unwrap_or_else(|| "Yummy-Setup.exe".to_string());
         let safe_name: String = raw_asset
             .chars()
             .map(|c| {
@@ -330,7 +419,7 @@ impl UpdaterService {
             .map_err(|e| e.to_string())?;
         let resp = dl_client
             .get(&dl_url)
-            .header("User-Agent", format!("YummyOLED-Updater/{}", self.current_version))
+            .header("User-Agent", format!("Yummy-Updater/{}", self.current_version))
             .send()
             .await
             .map_err(|e| format!("Ошибка скачивания обновления: {e}"))?;
@@ -443,13 +532,17 @@ mod tests {
         assert_eq!(compare_semver("2.0.0", "1.1.1"), CmpOrdering::Greater);
         assert_eq!(compare_semver("v1.1.1", "1.1.1"), CmpOrdering::Equal);
         assert_eq!(compare_semver("1.0.9", "1.1.0"), CmpOrdering::Less);
+        assert_eq!(compare_semver("2.1.0-beta.1", "2.0.0"), CmpOrdering::Greater);
+        assert_eq!(compare_semver("2.1.0-beta.2", "2.1.0-beta.1"), CmpOrdering::Greater);
+        assert_eq!(compare_semver("2.1.0-beta.10", "2.1.0-beta.2"), CmpOrdering::Greater);
+        assert_eq!(compare_semver("2.1.0", "2.1.0-beta.9"), CmpOrdering::Greater);
 
         let assets = vec![
             json!({ "name": "Uninstall-YummyOLED.exe", "browser_download_url": "https://example.com/uninst.exe" }),
-            json!({ "name": "YummyOLED-Setup-2.0.0.exe", "browser_download_url": "https://example.com/setup.exe" }),
+            json!({ "name": "Yummy-Setup-2.1.0-beta.1.exe", "browser_download_url": "https://example.com/setup.exe" }),
         ];
         let picked = select_setup_asset(&assets).unwrap();
-        assert_eq!(picked["name"], "YummyOLED-Setup-2.0.0.exe");
+        assert_eq!(picked["name"], "Yummy-Setup-2.1.0-beta.1.exe");
 
         let only_uninst = vec![json!({ "name": "Uninstall-YummyOLED.exe" })];
         assert!(select_setup_asset(&only_uninst).is_none());
